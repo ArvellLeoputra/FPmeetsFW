@@ -202,7 +202,7 @@ for instance_dir in "$RESULT_DIR"/*/; do
     elif [ "$solution_found" = "true" ]; then
         found_count=$((found_count + 1))
         this_was_found=1
-        [ "$exit_reason_code" = "SOLUTION_RR" ] && rr_found_count=$((rr_found_count + 1))
+        { [ "$exit_reason_code" = "SOLUTION_RR" ] || [ "$exit_reason_code" = "SOLUTION_RFC" ]; } && rr_found_count=$((rr_found_count + 1))
         found_times+=("$total_time")
         found_heur_times+=("${heur_time:-0}")
         found_fw_iters+=("$fw_iterations")

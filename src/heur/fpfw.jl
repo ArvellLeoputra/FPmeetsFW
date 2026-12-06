@@ -313,7 +313,7 @@ function SCIP.find_primal_solution(
             stats.rrTime += timeElapsed(rrStartTime)
 
             if found
-                result = recordSolutionFound!(stats, SOLUTION_RR, scip, heurStartTime)
+                result = recordSolutionFound!(stats, SOLUTION_RFC, scip, heurStartTime)
                 origObj = origObjective(scip, lpCols, xProbe, ncols)
                 step = dist(xProbe, prevProj)
 
@@ -357,7 +357,7 @@ function SCIP.find_primal_solution(
             # cycled: the rounded solution has been seen before (but not in the previous iteration)
             stucked = h == st.prevHash
             cycled = !stucked && h in visitedRounded
-            stagnated = st.stagnationCount >= DEF_MAX_STAGNATION
+            stagnated = config.pumpStagnation && st.stagnationCount >= DEF_MAX_STAGNATION
 
             if stucked || cycled || stagnated
                 # Restart (rather than perturb) on a genuine longer cycle or if the perturbation limit has been reached
@@ -505,7 +505,8 @@ function SCIP.find_primal_solution(
         end
 
         # Skip diveSolve in stage 1 (only binaries are active, so diveSolve can't produce a complete MIP solution)
-        if config.useDive && st.stage == 2 && timeElapsed(heurStartTime) <= heurTimeLimit
+        # Skip it without continuous columns: fixing all integers leaves nothing to solve, so it would only repeat the rejected submit
+        if config.useDive && st.stage == 2 && length(intIdx) < ncols && timeElapsed(heurStartTime) <= heurTimeLimit
             if config.verbose >= 2
                 printstyled("  [diveSolve] fixing integers to the current rounding and diving to solve for continuous values...\n", color=:yellow)
             end
@@ -540,6 +541,12 @@ function SCIP.find_primal_solution(
             break
         end
         
+        # Optionally drop the active set after a perturbation or restart (not a shake), so this FW call
+        # starts from xFrac alone instead of vertices that fit the target before the escape
+        if config.fwResetOnEscape && (perturbed || restarted)
+            activeSet = nothing
+        end
+
         fwStartTime = time()
         # Simplex counters and fallback basis exist only on the raw-LPI LMO (lmoWarmStart)
         isLPI = data.lmo isa LPILMO
@@ -579,12 +586,11 @@ function SCIP.find_primal_solution(
                         LPIsetBase(data.lmo, data.lmo.fallbackCstat[], data.lmo.fallbackRstat[])
                     end
                     stats.lockInfeasibleRetries += 1
-                elseif !isLPI
-                    # Any other error from the MOI-based LMO: treat it as a solver error.
+                elseif !isLPI || e isa LMOPrimalInfeasible
+                    # MOI-based LMO error, or still infeasible after the retry (numerical trouble): treat as a solver error
                     solverError = true
                     break
                 else
-                    # LMOPrimalInfeasible in 2nd attempt: genuinely infeasible, not just a bad warm start
                     rethrow()
                 end
             end

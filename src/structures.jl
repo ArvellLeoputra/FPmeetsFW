@@ -36,6 +36,8 @@ The fields can be set via a configuration file or command-line arguments.
     useDive::Bool = false
     "unitary only: perturb/restart on an exact repeat of the rounded point; false relies on pump stagnation alone"
     exactCycleCheck::Bool = true
+    "perturb/restart when the projection distance stops improving (Algorithm 4.1); false leaves only the exact test (unitary)"
+    pumpStagnation::Bool = true
 
     # --- Frank-Wolfe ---
     "norm used for the projection step"
@@ -59,6 +61,8 @@ The fields can be set via a configuration file or command-line arguments.
     fwActiveSetRoundMaxStagnation::Int = 0
     "non-unitary only: active-set-rounding shakes tried before each perturb once stagnated; 0 disables"
     fwAsrShakes::Int = 0
+    "drop the active set after a perturbation or restart, so the next FW call starts from xFrac alone (needs fwWarmStart, fwVariant != :vanilla)"
+    fwResetOnEscape::Bool = false
     "use the raw SCIP-LPI LMO and seed its basis from SCIP's LP basis (vs the MOI-based LMO)"
     lmoWarmStart::Bool = true
     "simplex for the warm-started LMO solves: dual or primal"
@@ -88,7 +92,7 @@ An enum for possible termination status of the FPFW heuristic
     SOLUTION_ROUND     # xRound accepted directly
     SOLUTION_DIVE      # integers fixed to xRound, LP solved for continuous
     SOLUTION_FWPROJ    # FW-projected point accepted
-    SOLUTION_RR        # randomized feasibility check
+    SOLUTION_RFC       # randomized feasibility check (rfc)
     # SCIP_* mean SCIP finished before the heuristic ran
     SCIP_OPTIMAL
     SCIP_INFEASIBLE

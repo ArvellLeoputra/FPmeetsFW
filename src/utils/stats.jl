@@ -152,9 +152,11 @@ function printConfigs(config::FPFWConfig)
     println("fwWarmStart = $(config.fwWarmStart ? "enabled" : "disabled")")
     println("fwActiveSetRound = $(config.fwActiveSetRound ? "enabled" : "disabled")")
     println("fwAsrShakes = $(config.fwAsrShakes)")
+    println("fwResetOnEscape = $(config.fwResetOnEscape)")
     println("lmoWarmStart = $(config.lmoWarmStart ? "enabled" : "disabled")")
     println("useDive = $(config.useDive ? "enabled" : "disabled")")
     println("exactCycleCheck = $(config.exactCycleCheck ? "enabled" : "disabled")")
+    println("pumpStagnation = $(config.pumpStagnation ? "enabled" : "disabled")")
     println("lmoSimplex = $(config.lmoPrimalSimplex ? "primal" : "dual")")
     println("presolve = $(config.presolve ? "enabled" : "disabled")")
     println("seed = $(config.seed)")
@@ -174,7 +176,7 @@ function printResults(stats::FPFWStats)
         "integer feasible solution found by dive (integers fixed, LP solved) at iteration $(stats.pumpIterations)"
     elseif stats.exitReason == SOLUTION_FWPROJ
         "integer feasible solution found by FW projection at iteration $(stats.pumpIterations)"
-    elseif stats.exitReason == SOLUTION_RR
+    elseif stats.exitReason == SOLUTION_RFC
         "integer feasible solution found by randomized rounding at iteration $(stats.pumpIterations)"
     elseif stats.exitReason == SCIP_OPTIMAL
         "problem solved to optimality by SCIP before heuristic was called"

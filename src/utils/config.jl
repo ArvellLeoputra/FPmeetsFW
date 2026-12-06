@@ -71,9 +71,11 @@ function buildFPFWConfig(params::Dict{String, String})
     fwActiveSetRoundStagnation = parse(Int, get(params, "fwActiveSetRoundStagnation", "0"))
     fwActiveSetRoundMaxStagnation = parse(Int, get(params, "fwActiveSetRoundMaxStagnation", "0"))
     fwAsrShakes = parse(Int, get(params, "fwAsrShakes", "0"))
+    fwResetOnEscape = parse(Bool, get(params, "fwResetOnEscape", "false"))
     lmoWarmStart = parse(Bool, params["lmoWarmStart"])
     useDive = parse(Bool, params["useDive"])
     exactCycleCheck = parse(Bool, get(params, "exactCycleCheck", "true"))
+    pumpStagnation = parse(Bool, get(params, "pumpStagnation", "true"))
     lmoSimplex = get(params, "lmoSimplex", "dual")
     lmoSimplex in ("dual", "primal") || error("lmoSimplex must be dual or primal, got $lmoSimplex")
     presolve = parse(Bool, params["presolve"])
@@ -154,6 +156,14 @@ function buildFPFWConfig(params::Dict{String, String})
         error("fwAsrShakes requires fwWarmStart=true, fwVariant != :vanilla, and a non-unitary fwStepSize")
     end
 
+    if !pumpStagnation && !(fwStepSize == :unitary && exactCycleCheck)
+        error("pumpStagnation=false requires fwStepSize=unitary and exactCycleCheck=true — otherwise the pump never perturbs")
+    end
+
+    if fwResetOnEscape && (!fwWarmStart || fwVariant == :vanilla)
+        error("fwResetOnEscape requires fwWarmStart=true and fwVariant != :vanilla — there is no active set to reset")
+    end
+
     if fwAsrShakes > 0 && fwActiveSetRound
         error("fwAsrShakes and fwActiveSetRound are alternative uses of the active set; enable at most one")
     end
@@ -202,9 +212,11 @@ function buildFPFWConfig(params::Dict{String, String})
         fwActiveSetRoundStagnation = fwActiveSetRoundStagnation,
         fwActiveSetRoundMaxStagnation = fwActiveSetRoundMaxStagnation,
         fwAsrShakes = fwAsrShakes,
+        fwResetOnEscape = fwResetOnEscape,
         lmoWarmStart = lmoWarmStart,
         useDive = useDive,
         exactCycleCheck = exactCycleCheck,
+        pumpStagnation = pumpStagnation,
         lmoPrimalSimplex = lmoSimplex == "primal",
         presolve = presolve,
         seed = seed,
