@@ -42,26 +42,22 @@
 #   -t TIME     SBATCH --time per task           (default: 1:00:00)
 #   -j N        max concurrent array tasks (%N)  (default: 64)
 #   -n NAME     sweep name / bookkeeping dir     (default: sweep)
-#   -S PATH     run each task as "julia --sysimage PATH ..." to skip JIT/load
-#               (build it with: julia scripts/sysimage/build.jl)
 #   -R          run each task via clean.jl instead of main.jl (a discarded warm-up
-#               solve, then the real one) - a JIT-safe alternative to -S when the
-#               sysimage might be stale. Mutually exclusive with -S.
+#               solve, then the real one, so JIT compilation is not timed)
 #   -x          add "#SBATCH --exclusive" (one task per node; use with small -j
 #               and a short instance list for a trustworthy-absolute-time run)
 #   -y          don't prompt before wiping existing <folder>_s<seed> dirs
 #   -d          dry run: build sweep_list.tsv + job_script.sh, don't sbatch
 #
-# Example - the 6 configs, 5 seeds, 128 wide, with a prebuilt sysimage:
-#   julia scripts/sysimage/build.jl
-#   ./submit_sweep.sh -j 128 -S ../../../fpfw_sysimage.so fpfw run1 run2 run3 run4 run5
+# Example - the 6 configs, 5 seeds, 128 wide, with the warm-up runner:
+#   ./submit_sweep.sh -j 128 -R fpfw run1 run2 run3 run4 run5
 #   # then, when the job finishes:
 #   ./analyze_configs.sh fpfw_baseline fpfw_run1 fpfw_run2 fpfw_run3 fpfw_run4 fpfw_run5
 
 set -euo pipefail
 
 usage() {
-    sed -n '2,41p' "$0" | sed 's/^#\{1,\} \{0,1\}//; s/^#$//'
+    sed -n '2,50p' "$0" | sed 's/^#\{1,\} \{0,1\}//; s/^#$//'
 }
 
 SEEDS="1 2 3 4 5"
@@ -71,16 +67,14 @@ SWEEP_NAME="sweep"
 EXCLUSIVE=0
 ASSUME_YES=0
 DRY_RUN=0
-SYSIMAGE=""
 USE_CLEAN=0
 
-while getopts "s:t:j:n:S:xyRd" opt; do
+while getopts "s:t:j:n:xyRd" opt; do
     case "$opt" in
         s) SEEDS="$OPTARG" ;;
         t) TIME_LIMIT="$OPTARG" ;;
         j) THROTTLE="$OPTARG" ;;
         n) SWEEP_NAME="$OPTARG" ;;
-        S) SYSIMAGE="$OPTARG" ;;
         x) EXCLUSIVE=1 ;;
         y) ASSUME_YES=1 ;;
         R) USE_CLEAN=1 ;;
@@ -89,16 +83,6 @@ while getopts "s:t:j:n:S:xyRd" opt; do
     esac
 done
 shift $((OPTIND - 1))
-
-if [ -n "$SYSIMAGE" ]; then
-    case "$SYSIMAGE" in /*) : ;; *) SYSIMAGE="$PWD/$SYSIMAGE" ;; esac
-    [ -f "$SYSIMAGE" ] || { echo "Error: sysimage not found: $SYSIMAGE" >&2; exit 1; }
-fi
-
-if [ -n "$SYSIMAGE" ] && [ "$USE_CLEAN" = 1 ]; then
-    echo "Error: -S and -R are mutually exclusive" >&2
-    exit 1
-fi
 
 RUNNER="main.jl"
 [ "$USE_CLEAN" = 1 ] && RUNNER="clean.jl"
@@ -169,7 +153,6 @@ echo "  folders   : ${FOLDERS[*]}"
 echo "  seeds     : ${SEED_ARR[*]}"
 echo "  instances : $NUM_INST  ($INSTANCE_DIR)"
 echo "  tasks     : $NUM_TASKS   (array 1-$NUM_TASKS%$THROTTLE, --time=$TIME_LIMIT/task$([ "$EXCLUSIVE" = 1 ] && echo ', --exclusive'))"
-echo "  sysimage  : ${SYSIMAGE:-<none, plain julia>}"
 echo "  runner    : $RUNNER"
 echo "  writes    : $COMP_RESULT/{$(IFS=,; echo "${TARGETS[*]}")}/"
 
@@ -266,13 +249,6 @@ else
     excl_line='# (shared nodes; pass -x to submit_sweep.sh for --exclusive)'
 fi
 
-# "--sysimage <path> " (trailing space) or "" -> "julia [--sysimage ...]--project=..."
-if [ -n "$SYSIMAGE" ]; then
-    sysimage_tok="--sysimage $SYSIMAGE "
-else
-    sysimage_tok=""
-fi
-
 declare -a JOBIDS=()
 
 for c in $(seq 1 "$NUM_CHUNKS"); do
@@ -337,7 +313,7 @@ echo "Config file: $RESULT_DIR/config.cfg"
 echo "Instance:    $INSTANCE_PATH"
 echo "Timestamp:   $(date '+%Y-%m-%d %H:%M:%S')"
 
-julia @@SYSIMAGE@@--project="$FPFW_DIR" "$FPFW_DIR/@@RUNNER@@" \
+julia --project="$FPFW_DIR" "$FPFW_DIR/@@RUNNER@@" \
     "$INSTANCE_PATH" "$RESULT_DIR/config.cfg" "resultsDir=$INSTANCE_RESULT_DIR"
 TEMPLATE
 
@@ -351,7 +327,6 @@ TEMPLATE
         -e "s|@@JULIA_BIN@@|$JULIA_BIN|g" \
         -e "s|@@SWEEP_LIST@@|$CHUNK_LIST|g" \
         -e "s|@@FPFW_DIR@@|$FPFW_DIR|g" \
-        -e "s|@@SYSIMAGE@@|$sysimage_tok|g" \
         -e "s|@@RUNNER@@|$RUNNER|g" \
         "$JOB"
     chmod +x "$JOB"
@@ -376,7 +351,6 @@ done
     echo "throttle   : $THROTTLE"
     echo "walltime   : $TIME_LIMIT"
     echo "exclusive  : $EXCLUSIVE"
-    echo "sysimage   : ${SYSIMAGE:-<none>}"
     echo "runner     : $RUNNER"
     echo "sweep_list : $SWEEP_LIST"
 } > "$SWEEP_DIR/MANIFEST"

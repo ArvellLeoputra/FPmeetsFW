@@ -13,9 +13,9 @@
 #   julia --project scripts/aggregate_filter.jl <outCsv> <run1.csv> <run2.csv> ... <runN.csv>
 #
 # Example:
-#   julia --project scripts/aggregate_filter.jl misc/filter_report_aggregated.csv \
-#       misc/filter_report_run1.csv misc/filter_report_run2.csv misc/filter_report_run3.csv \
-#       misc/filter_report_run4.csv misc/filter_report_run5.csv
+#   julia --project scripts/aggregate_filter.jl ../compResult/filtering/exclusive/aggregated.csv \
+#       ../compResult/filtering/exclusive/run1.csv ../compResult/filtering/exclusive/run2.csv \
+#       ../compResult/filtering/exclusive/run3.csv
 
 struct Row
     nVars::String

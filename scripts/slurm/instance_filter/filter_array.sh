@@ -13,8 +13,9 @@
 #   ... etc. Output goes to misc/filter_tasks_run<RUN_ID>/ (misc/filter_tasks/ if unset).
 #
 # After all tasks finish, merge the per-task CSVs into one report:
-#   bash scripts/merge_single.sh misc/filter_tasks misc/filter_report.csv
-#   (or misc/filter_tasks_run<RUN_ID> / misc/filter_report_run<RUN_ID>.csv per repeat)
+#   bash scripts/merge_single.sh misc/filter_tasks_run<RUN_ID> ../compResult/filtering/<set>/run<RUN_ID>.csv
+# misc/ holds only raw per-task output and logs (gitignored). The final reports live in
+# ../compResult/filtering/, see its README. Run reset_filter.sh first so misc/slurm_logs exists.
 
 #SBATCH --job-name=fpfw-filter
 #SBATCH --partition=big

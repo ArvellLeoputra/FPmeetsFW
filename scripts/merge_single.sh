@@ -7,7 +7,7 @@
 #   bash scripts/merge_filter.sh <taskDir> <outCsv>
 #
 # Example:
-#   bash scripts/merge_filter.sh misc/filter_tasks misc/filter_report.csv
+#   bash scripts/merge_single.sh misc/filter_tasks_run1 ../compResult/filtering/<set>/run1.csv
 
 set -euo pipefail
 
