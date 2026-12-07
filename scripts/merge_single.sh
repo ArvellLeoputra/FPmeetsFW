@@ -4,7 +4,7 @@
 # with one shared header line.
 #
 # Usage:
-#   bash scripts/merge_filter.sh <taskDir> <outCsv>
+#   bash scripts/merge_single.sh <taskDir> <outCsv>
 #
 # Example:
 #   bash scripts/merge_single.sh misc/filter_tasks_run1 ../compResult/filtering/<set>/run1.csv
@@ -12,7 +12,7 @@
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-    echo "Usage: bash scripts/merge_filter.sh <taskDir> <outCsv>" >&2
+    echo "Usage: bash scripts/merge_single.sh <taskDir> <outCsv>" >&2
     exit 1
 fi
 

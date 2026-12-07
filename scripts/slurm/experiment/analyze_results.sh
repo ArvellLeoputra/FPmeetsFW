@@ -1,15 +1,25 @@
 #!/bin/bash
 
-# Check results for a FP-FW variant. Usage: ./analyze_results.sh [cfgName] [folder]
-# cfgName defaults to "fpfw" (settings/fpfw.cfg), folder defaults to "fpfw_baseline"
+# Summarize one result folder (one config, one seed): solved/failed counts, exit
+# reasons, and mean times of the successful runs. Writes the summary and per-instance
+# listings to compResult/config_comparison/<folder>/.
+#
+# Usage: ./analyze_results.sh <folder> [cfgName]
+#   folder   result folder relative to compResult/, e.g.
+#            lmo-ws/fpfw_lmo-ws_man_vanilla_unitary_on_s1
+#   cfgName  settings/<cfgName>.cfg, only used if the folder has no archived config.cfg
 
 PROJECT_DIR="${PROJECT_DIR:-/home/htc/aleoputra/project}"
 FPFW_DIR="$PROJECT_DIR/FPmeetsFW"
 COMP_RESULT="$PROJECT_DIR/compResult"
 SETTINGS_DIR="$FPFW_DIR/settings"
 
-CFG_NAME="${1:-fpfw}"
-FOLDER="${2:-fpfw_baseline}"
+if [ $# -lt 1 ]; then
+    echo "Usage: ./analyze_results.sh <folder> [cfgName]" >&2
+    exit 1
+fi
+FOLDER="$1"
+CFG_NAME="${2:-}"
 
 RESULT_DIR="$COMP_RESULT/$FOLDER"
 
@@ -24,8 +34,11 @@ fi
 RUN_CONFIG="$RESULT_DIR/config.cfg"
 if [ -f "$RUN_CONFIG" ]; then
     CONFIG="$RUN_CONFIG"
-else
+elif [ -n "$CFG_NAME" ] && [ -f "$SETTINGS_DIR/${CFG_NAME}.cfg" ]; then
     CONFIG="$SETTINGS_DIR/${CFG_NAME}.cfg"
+else
+    echo "Error: no config.cfg in $RESULT_DIR (pass cfgName to use settings/<cfgName>.cfg)" >&2
+    exit 1
 fi
 
 # timeLimit is also needed below, in the FAILED-run reason strings
@@ -137,6 +150,7 @@ for instance_dir in "$RESULT_DIR"/*/; do
         dive_calls=$(jq -r '.diveCalls' "$results_json")
         dive_time=$(awk -v t="$(jq -r '.diveTime' "$results_json")" 'BEGIN { printf "%.2f", t }')
         rfc_calls=$(jq -r '.rfcCalls' "$results_json")
+        rfc_probe_calls=$(jq -r '.rfcProbeCalls // "N/A"' "$results_json")  # absent in runs before this counter existed
         objective=$(jq -r '.primalBound' "$results_json")
         gap_frac=$(jq -r '.gap' "$results_json")
         gap=$(awk -v g="$gap_frac" 'BEGIN { printf "%.2f", g * 100 }')
@@ -165,6 +179,7 @@ for instance_dir in "$RESULT_DIR"/*/; do
         dive_calls=""
         dive_time=""
         rfc_calls=""
+        rfc_probe_calls=""
         objective="N/A"
         gap="N/A"
     fi
@@ -221,6 +236,9 @@ for instance_dir in "$RESULT_DIR"/*/; do
         printf "%-35s %-8s %-8s %-8s %-15s %-50s\n" "$instance_name" "$binary_vars" "${integer_vars:-0}" "${continuous_vars:-0}" "${heur_time:-N/A}" "FW returns infeasible solution" >> "$FAILED"
 
     else
+        # Also catches SCIP_OPTIMAL / SCIP_INFEASIBLE / ... (SCIP finished before the
+        # heuristic ran). The instance selection excludes such instances, so in the
+        # benchmark runs this branch only sees crashes (no results.json).
         failure_reason="UNKNOWN_ERROR"
         failure_type="UNKNOWN"
         failed_count=$((failed_count + 1))
@@ -258,7 +276,10 @@ for instance_dir in "$RESULT_DIR"/*/; do
         printf "  %-18s%s\n" "Dive calls:" "${dive_calls}" >> "$DETAILED"
         printf "  %-18s%s\n" "Dive time:" "${dive_time}s" >> "$DETAILED"
     fi
-    [ "$RAND_FEAS_CHECK" = "true" ] && printf "  %-18s%s\n" "Rand feas calls:" "${rfc_calls}" >> "$DETAILED"
+    if [ "$RAND_FEAS_CHECK" = "true" ]; then
+        printf "  %-18s%s\n" "Rfc calls:" "${rfc_calls}" >> "$DETAILED"
+        printf "  %-18s%s\n" "Rfc probe calls:" "${rfc_probe_calls}" >> "$DETAILED"
+    fi
     printf "  %-18s%s\n" "Exit reason:" "${exit_reason_code}" >> "$DETAILED"
     if [ "$solution_found" = "true" ]; then
         printf "  %-18s%s\n" "Objective:" "${objective}" >> "$DETAILED"
@@ -305,8 +326,8 @@ echo "OVERALL STATISTICS"
 echo "=========================================================="
 echo "Total instances:    $total_count"
 echo "Solutions found:    $found_count ($(awk -v f="$found_count" -v t="$total_count" 'BEGIN {if(t>0) printf "%.2f", (f/t)*100; else print "0.00"}')%)"
-echo "  Via rand round:   $rr_found_count"
-echo "  Via FPFW loop:    $((found_count - rr_found_count))"
+echo "  Via rfc:          $rr_found_count"
+echo "  Via pump loop:    $((found_count - rr_found_count))"
 echo "Failed:             $failed_count ($(awk -v f="$failed_count" -v t="$total_count" 'BEGIN {if(t>0) printf "%.2f", (f/t)*100; else print "0.00"}')%)"
 echo ""
 echo "BREAKDOWN BY INSTANCE TYPE"

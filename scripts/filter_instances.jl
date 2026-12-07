@@ -70,7 +70,7 @@ function classifyStatus(scip::SCIP.SCIPData)
 end
 
 # Reads filePath fresh and solves ONLY the root node with all heuristics,
-# cuts, and separators disabled, either with or without presolve.
+# cuts, and separators disabled (checkInstance always passes presolve=true).
 function solveRoot(filePath::String, rootTimeLimit::Float64, presolve::Bool)::RootSolve
     # Clock starts before model setup/file read, matching runner.jl's globalStartTime
     # placement, so rootTime here is measured over the same window the real FPFW run's
@@ -102,7 +102,7 @@ function solveRoot(filePath::String, rootTimeLimit::Float64, presolve::Bool)::Ro
 
     status = classifyStatus(scip)
 
-    # nRootLPIters is a hardware-independent work count; 
+    # nRootLPIters is a hardware-independent work count.
     # presolTime/solveTime are SCIP's own clocks, excluding read/setup overhead
     nRootLPIters = SCIP.SCIPgetNRootLPIterations(scip)
     presolTime = SCIP.SCIPgetPresolvingTime(scip)

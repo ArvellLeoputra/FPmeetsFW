@@ -1,5 +1,5 @@
-# Combines N repeated filter_report_run<k>.csv files (same instances, run independently
-# on the cluster N times) into one comparison table per instance, to see how much
+# Combines N repeated run<k>.csv files from merge_single.sh (same instances, run
+# independently on the cluster N times) into one comparison table per instance, to see how much
 # rootTime varies run-to-run before deciding on a final keep/exclude threshold.
 #
 # This does NOT make the final keep/exclude call itself -- it just lays out the raw

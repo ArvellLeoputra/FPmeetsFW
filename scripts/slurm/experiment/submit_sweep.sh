@@ -1,41 +1,26 @@
 #!/bin/bash
 #
-# submit_sweep.sh - launch the whole {config x seed x instance} comparison as ONE
-# SLURM array job, with tasks ordered instance-major (instance -> seed -> config)
-# so every config/seed's copy of a given instance gets adjacent array indices and
-# lands in the same handful of --array=...%THROTTLE concurrent slots. That's what
-# actually prevents cross-config/cross-seed comparisons from being distorted by
-# "which day / how busy the cluster was" - one shared array job alone isn't enough
-# (config-major task order still runs each config's whole block sequentially in
-# wall-clock time; that's exactly why the Aug-24 vs Aug-25 runs weren't comparable,
-# and why a naive single-job config-major sweep can reproduce the same artifact
-# at a smaller scale).
+# submit_sweep.sh - launch a whole {config x seed x instance} comparison as ONE
+# SLURM array job. Tasks are ordered instance-major (instance -> seed -> config),
+# so all config/seed copies of an instance get adjacent array indices and run at
+# about the same time. Cluster load then hits all configs alike instead of
+# favoring whichever config's block happens to run in a quieter window.
 #
 # Each task writes to:
 #   compResult/<name>/<folder>_s<seed>/<instance>/{slurm_job.out,slurm_job.err,results.json}
 # Bookkeeping for the sweep goes to:
 #   compResult/<name>/{sweep_list.tsv,job_script.sh,MANIFEST,JOBID}
-# i.e. everything for one sweep - its bookkeeping AND every config/seed's results -
-# lives together under one compResult/<name>/ directory. This is deliberate: two
-# different sweeps (different -n) can never collide even if they reuse the same
-# cfg (e.g. re-running "bpcg/base" as a reference point in a later sweep), because
-# they write into different <name>/ subtrees. Before this, results lived flatly at
-# compResult/<folder>_s<seed>/ and a later sweep reusing a cfg name would silently
-# overwrite an earlier sweep's data in the same shared folder - that's exactly how
-# the original bpcg/away/bcg "variants" comparison data was lost.
-#
-# Aggregate afterwards with analyze_configs.sh, passing folder args prefixed with
-# the sweep name, e.g. "./analyze_configs.sh run2d/fpfw_bpcg_base ...".
+# Everything of one sweep lives under compResult/<name>/, so two sweeps with
+# different -n never overwrite each other, even if they reuse a config.
 #
 # Usage:
 #   ./submit_sweep.sh [options] <cfg> [<cfg> ...]
 #
 #   <cfg>   settings/<cfg>.cfg path (configs live in per-variant subfolders, e.g.
-#           "bpcg/w" -> settings/bpcg/w.cfg). Result folder defaults to
-#           "<name>/fpfw_<cfg>" with any "/" in <cfg> flattened to "_", except
-#           "fpfw" -> "<name>/fpfw_baseline". Override per config as "cfg:folder"
-#           to escape the <name>/ nesting entirely (folder is then used literally,
-#           relative to compResult/).
+#           "lmo-ws/man_vanilla_unitary_on" -> settings/lmo-ws/man_vanilla_unitary_on.cfg).
+#           Result folder defaults to "<name>/fpfw_<cfg>" with any "/" in <cfg>
+#           flattened to "_", except "fpfw" -> "<name>/fpfw_baseline". Override per
+#           config as "cfg:folder" (folder is then used literally, relative to compResult/).
 #
 # Options:
 #   -s "LIST"   space-separated seed list        (default: "1 2 3 4 5")
@@ -49,15 +34,16 @@
 #   -y          don't prompt before wiping existing <folder>_s<seed> dirs
 #   -d          dry run: build sweep_list.tsv + job_script.sh, don't sbatch
 #
-# Example - the 6 configs, 5 seeds, 128 wide, with the warm-up runner:
-#   ./submit_sweep.sh -j 128 -R fpfw run1 run2 run3 run4 run5
+# Example - two configs, 3 seeds, 32 concurrent tasks, with the warm-up runner:
+#   ./submit_sweep.sh -R -n ext -s "1 2 3" -j 32 extensions/man_vanilla_unitary_rfc extensions/man_vanilla_unitary_dive
 #   # then, when the job finishes:
-#   ./analyze_configs.sh fpfw_baseline fpfw_run1 fpfw_run2 fpfw_run3 fpfw_run4 fpfw_run5
+#   ./analyze_configs.sh ext/fpfw_extensions_man_vanilla_unitary_rfc ext/fpfw_extensions_man_vanilla_unitary_dive
+#USAGE_END
 
 set -euo pipefail
 
 usage() {
-    sed -n '2,50p' "$0" | sed 's/^#\{1,\} \{0,1\}//; s/^#$//'
+    sed -n '2,/^#USAGE_END/p' "$0" | sed '$d' | sed 's/^#\{1,\} \{0,1\}//; s/^#$//'
 }
 
 SEEDS="1 2 3 4 5"
@@ -189,8 +175,8 @@ for i in "${!CFGS[@]}"; do
             else
                 echo "seed=$seed" >> "$rd/config.cfg"
             fi
-            # Record the exact instance set this sweep used, same as submit_experiment.sh,
-            # so analyze_configs.sh / instance_matrix.sh can flag cross-run instance-set drift.
+            # Record the exact instance set this sweep used,
+            # so analyze_configs.sh can flag cross-run instance-set drift.
             printf '%s\n' "${INSTANCES[@]}" | sort > "$rd/instance_manifest.txt"
         fi
     done

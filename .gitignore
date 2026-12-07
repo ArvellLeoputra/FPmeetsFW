@@ -13,3 +13,6 @@ settings/
 
 # Julia
 Manifest.toml
+
+# Local analysis output
+observ/

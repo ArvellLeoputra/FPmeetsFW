@@ -3,11 +3,11 @@
 # Compare aggregate stats across multiple FP-FW config runs, side by side.
 #
 # Each argument is a config name. If per-seed result folders "<config>_s<seed>"
-# exist under compResult/ (as produced by submit_experiment.sh ... <seed>), the
+# exist under compResult/ (as produced by submit_sweep.sh), the
 # script aggregates them: it reports mean / sample SD / min / max of the solved
 # count across seeds, plus per-seed means of the other columns. If no seed
-# folders are found it falls back to a single folder named exactly <config>
-# (the previous behaviour), reported as SEEDS=1, SD=0.
+# folders are found it falls back to a single folder named exactly <config>,
+# reported as SEEDS=1, SD=0.
 #
 # For each folder it reads compResult/config_comparison/<folder>/solution_summary.txt,
 # generating it via analyze_results.sh first if missing.
@@ -21,10 +21,9 @@
 # Usage:
 #   ./analyze_configs.sh <config1> [config2] ...
 #
-# Examples:
-#   ./analyze_configs.sh fpfw_baseline fpfw_run1 fpfw_run2 fpfw_run3 fpfw_run4 fpfw_run5
-#   # with fpfw_run4_s1 .. fpfw_run4_s5 present, this aggregates them:
-#   ./analyze_configs.sh fpfw_run4
+# Example (aggregates the _s1, _s2, _s3 folders of each config):
+#   ./analyze_configs.sh lmo-ws/fpfw_lmo-ws_man_vanilla_unitary_on \
+#       extensions/fpfw_extensions_man_vanilla_unitary_walksat
 
 if [ $# -lt 1 ]; then
     echo "Usage: ./analyze_configs.sh <config1> [config2] ..." >&2
@@ -54,8 +53,7 @@ field() {
 }
 
 # Ensure compResult/config_comparison/<folder>/solution_summary.txt exists.
-# Returns 0 on success. analyze_results.sh reads the folder's archived
-# config.cfg, so the (unused-here) cfgName arg is just the folder name.
+# Returns 0 on success. analyze_results.sh reads the folder's archived config.cfg.
 ensure_summary() {
     local folder="$1"
     local summary="$COMP_RESULT/config_comparison/$folder/solution_summary.txt"
@@ -67,7 +65,7 @@ ensure_summary() {
     fi
     if [ ! -f "$summary" ] || [ "$stale" = 1 ]; then
         echo "No summary yet (or stale) for $folder, generating via analyze_results.sh..." >&2
-        ( cd "$SCRIPT_DIR" && ./analyze_results.sh "$folder" "$folder" > /dev/null )
+        ( cd "$SCRIPT_DIR" && ./analyze_results.sh "$folder" > /dev/null )
     fi
     [ -f "$summary" ]
 }

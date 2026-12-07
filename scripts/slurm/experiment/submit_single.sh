@@ -55,7 +55,7 @@ if [ ! -f "$INSTANCE_PATH" ]; then
     exit 1
 fi
 if [ ! -f "$CONFIG" ]; then
-    echo "Error: $CONFIG not found (expected the archived config from submit_experiment.sh)" >&2
+    echo "Error: $CONFIG not found (expected the archived config from submit_sweep.sh)" >&2
     exit 1
 fi
 
