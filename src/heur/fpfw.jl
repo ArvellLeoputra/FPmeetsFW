@@ -309,8 +309,9 @@ function SCIP.find_primal_solution(
         if config.randFeasCheck && stats.pumpIterations > 1 && timeElapsed(heurStartTime) <= heurTimeLimit
             rrStartTime = time()
             stats.rfcCalls += 1
-            found = randFeasCheck!(scip, heur_ptr, lp, xFrac, xProbe)
+            found, probed = randFeasCheck!(scip, heur_ptr, lp, xFrac, xProbe)
             stats.rrTime += timeElapsed(rrStartTime)
+            probed && (stats.rfcProbeCalls += 1)
 
             if found
                 result = recordSolutionFound!(stats, SOLUTION_RFC, scip, heurStartTime)

@@ -212,6 +212,7 @@ function printResults(stats::FPFWStats)
         println("diveTime = $(round(stats.diveTime, digits=4))s")
         println("pumpIterations = $(stats.pumpIterations)")
         println("rfcCalls = $(stats.rfcCalls)")
+        println("rfcProbeCalls = $(stats.rfcProbeCalls)")
         println("diveCalls = $(stats.diveCalls)")
         println("roundSubmits = $(stats.roundSubmits)")
         println("activeSetRoundCount = $(stats.activeSetRoundCount)")
@@ -253,6 +254,7 @@ function writeResults(stats::FPFWStats, config::FPFWConfig, fileName::String, re
         "diveTime" => stats.diveTime,
         "lmoSetupTime" => stats.lmoSetupTime,
         "rfcCalls" => stats.rfcCalls,
+        "rfcProbeCalls" => stats.rfcProbeCalls,
         "diveCalls" => stats.diveCalls,
         "roundSubmits" => stats.roundSubmits,
         "activeSetRoundCount" => stats.activeSetRoundCount,

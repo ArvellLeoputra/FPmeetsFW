@@ -302,12 +302,12 @@ function randFeasCheck!(
     lp::LPInfo,
     xFrac::Vector{Float64},
     xProbe::Vector{Float64}
-)::Bool
+)::Tuple{Bool, Bool}
     k = count(i -> !isVarInteger(scip, xFrac[i]), lp.intIdx)
 
-    # Cap the nFrac to minimize randRound time
+    # Cap the nFrac to minimize randRound time. The second return value reports whether any probe was tried
     if k == 0 || k > DEF_RAND_FEAS_MAX_FRAC
-        return false
+        return false, false
     end
 
     # Cap nProbes to 2^k, where k = # fractional integer vars
@@ -322,8 +322,8 @@ function randFeasCheck!(
         end
 
         if submitSolution(scip, heur_ptr, lp.lpCols, xProbe, lp.ncols)
-            return true
+            return true, true
         end
     end
-    return false
+    return false, true
 end

@@ -147,8 +147,10 @@ Used for logging and reporting purposes.
     lockRejected::Int = 0
     lockCheckSimplexIters::Int = 0
     
-    "times randFeasCheck! / diveSolve were called"
+    "times randFeasCheck! was called (pump iteration >= 2), including immediate returns"
     rfcCalls::Int = 0
+    "times randFeasCheck! actually rounded and submitted probes (1..DEF_RAND_FEAS_MAX_FRAC fractional integers)"
+    rfcProbeCalls::Int = 0
     diveCalls::Int = 0
     "times submitSolution(xRound) actually ran (vs pumpIterations — the gap is the repeatRound skip)"
     roundSubmits::Int = 0
