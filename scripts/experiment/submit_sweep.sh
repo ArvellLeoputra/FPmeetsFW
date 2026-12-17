@@ -1,43 +1,18 @@
 #!/bin/bash
+# Submit a {config x seed x instance} sweep as one SLURM array job.
+# Results: compResult/<name>/<folder>_s<seed>/<instance>/results.json
 #
-# submit_sweep.sh - launch a whole {config x seed x instance} comparison as ONE
-# SLURM array job. Tasks are ordered instance-major (instance -> seed -> config),
-# so all config/seed copies of an instance get adjacent array indices and run at
-# about the same time. Cluster load then hits all configs alike instead of
-# favoring whichever config's block happens to run in a quieter window.
-#
-# Each task writes to:
-#   compResult/<name>/<folder>_s<seed>/<instance>/{slurm_job.out,slurm_job.err,results.json}
-# Bookkeeping for the sweep goes to:
-#   compResult/<name>/{sweep_list.tsv,job_script.sh,MANIFEST,JOBID}
-# Everything of one sweep lives under compResult/<name>/, so two sweeps with
-# different -n never overwrite each other, even if they reuse a config.
-#
-# Usage:
-#   ./submit_sweep.sh [options] <cfg> [<cfg> ...]
-#
-#   <cfg>   settings/<cfg>.cfg path (configs live in per-variant subfolders, e.g.
-#           "lmo-ws/man_vanilla_unitary_on" -> settings/lmo-ws/man_vanilla_unitary_on.cfg).
-#           Result folder defaults to "<name>/fpfw_<cfg>" with any "/" in <cfg>
-#           flattened to "_", except "fpfw" -> "<name>/fpfw_baseline". Override per
-#           config as "cfg:folder" (folder is then used literally, relative to compResult/).
-#
-# Options:
-#   -s "LIST"   space-separated seed list        (default: "1 2 3 4 5")
-#   -t TIME     SBATCH --time per task           (default: 1:00:00)
-#   -j N        max concurrent array tasks (%N)  (default: 64)
-#   -n NAME     sweep name / bookkeeping dir     (default: sweep)
-#   -R          run each task via clean.jl instead of main.jl (a discarded warm-up
-#               solve, then the real one, so JIT compilation is not timed)
-#   -x          add "#SBATCH --exclusive" (one task per node; use with small -j
-#               and a short instance list for a trustworthy-absolute-time run)
-#   -y          don't prompt before wiping existing <folder>_s<seed> dirs
-#   -d          dry run: build sweep_list.tsv + job_script.sh, don't sbatch
-#
-# Example - two configs, 3 seeds, 32 concurrent tasks, with the warm-up runner:
-#   ./submit_sweep.sh -R -n ext -s "1 2 3" -j 32 extensions/man_vanilla_unitary_rfc extensions/man_vanilla_unitary_dive
-#   # then, when the job finishes:
-#   ./analyze_configs.sh ext/fpfw_extensions_man_vanilla_unitary_rfc ext/fpfw_extensions_man_vanilla_unitary_dive
+# Usage: ./submit_sweep.sh [options] <cfg> [<cfg> ...]
+#   <cfg>      settings/<cfg>.cfg, e.g. lmo-ws/man_vanilla_unitary_on
+#              (result folder <name>/fpfw_<cfg> with "/" -> "_", or pass cfg:folder)
+#   -s "LIST"  seeds (default "1 2 3 4 5")
+#   -t TIME    walltime per task (default 1:00:00)
+#   -j N       max concurrent tasks (default 64)
+#   -n NAME    sweep name (default sweep)
+#   -R         run via clean.jl (untimed warm-up solve first)
+#   -x         exclusive nodes
+#   -y         overwrite existing result folders without asking
+#   -d         dry run, only build the task list
 #USAGE_END
 
 set -euo pipefail
@@ -82,19 +57,23 @@ fi
 case "$THROTTLE" in ''|*[!0-9]*) echo "Error: -j must be a positive integer, got '$THROTTLE'" >&2; exit 1 ;; esac
 [ "$THROTTLE" -ge 1 ] || { echo "Error: -j must be >= 1" >&2; exit 1; }
 
-PROJECT_DIR="${PROJECT_DIR:-/home/htc/aleoputra/project}"
-FPFW_DIR="$PROJECT_DIR/FPmeetsFW"
+FPFW_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"   # repo root
+PROJECT_DIR="${PROJECT_DIR:-$(dirname "$FPFW_DIR")}"                # holds compResult/ and instances/
 INSTANCE_DIR="${INSTANCE_DIR:-$PROJECT_DIR/instances/miplib_selected}"
 COMP_RESULT="$PROJECT_DIR/compResult"
 SETTINGS_DIR="$FPFW_DIR/settings"
-JULIA_BIN="${JULIA_BIN:-/home/htc/aleoputra/scratch/julia-1.12.6/bin}"
+source "$FPFW_DIR/scripts/cluster.env"
 
+if [ -z "$JULIA_BIN" ] && ! command -v julia >/dev/null 2>&1; then
+    echo "Error: julia not on PATH (or set JULIA_BIN)" >&2
+    exit 1
+fi
 if [ "$DRY_RUN" != 1 ] && ! command -v sbatch >/dev/null 2>&1; then
     echo "Error: sbatch not found (use -d for a dry run)" >&2
     exit 1
 fi
 
-# ---- resolve each <cfg> to (cfgName, folder) and validate the settings file ----
+# ---- resolve configs and result folders ----
 declare -a CFGS=() FOLDERS=()
 for a in "$@"; do
     if [[ "$a" == *:* ]]; then
@@ -118,7 +97,7 @@ for s in "${SEED_ARR[@]}"; do
     case "$s" in ''|*[!0-9-]*) echo "Error: seed not an integer: '$s'" >&2; exit 1 ;; esac
 done
 
-# ---- instances (sorted, stable order -> stable task ids) ----
+# ---- instances (sorted, so task ids are stable) ----
 mapfile -t INSTANCES < <(ls "$INSTANCE_DIR" 2>/dev/null | grep -E '\.mps(\.gz)?$' | sort || true)
 NUM_INST=${#INSTANCES[@]}
 [ "$NUM_INST" -gt 0 ] || { echo "Error: no .mps/.mps.gz instances in $INSTANCE_DIR" >&2; exit 1; }
@@ -154,7 +133,7 @@ if [ "$existing" -gt 0 ] && [ "$ASSUME_YES" != 1 ] && [ "$DRY_RUN" != 1 ]; then
     fi
 fi
 
-# ---- pre-create per-(folder,seed) result trees + archived configs ----
+# ---- create result folders with the archived config ----
 SWEEP_DIR="$COMP_RESULT/$SWEEP_NAME"
 mkdir -p "$SWEEP_DIR"
 
@@ -175,21 +154,13 @@ for i in "${!CFGS[@]}"; do
             else
                 echo "seed=$seed" >> "$rd/config.cfg"
             fi
-            # Record the exact instance set this sweep used,
-            # so analyze_configs.sh can flag cross-run instance-set drift.
+            # lets analyze_configs.sh detect runs on different instance sets
             printf '%s\n' "${INSTANCES[@]}" | sort > "$rd/instance_manifest.txt"
         fi
     done
 done
 
-# ---- build the task list in INSTANCE-MAJOR order (instance -> seed -> config) ----
-# Every (config, seed) copy of the same instance gets adjacent array indices, so
-# under --array=...%THROTTLE they land in the same handful of concurrent slots.
-# Whatever cluster load or node contention shows up during that instance's run
-# hits all configs/seeds together, instead of systematically favoring whichever
-# config's block of the array happened to get dispatched earlier or later (the
-# config-major order this replaced let one config's whole block run in a quieter
-# window than another's, confounding config comparisons with time-of-run).
+# ---- task list, instance-major so all copies of an instance run at about the same time ----
 SWEEP_LIST="$SWEEP_DIR/sweep_list.tsv"
 : > "$SWEEP_LIST"
 
@@ -211,12 +182,8 @@ if [ "$tid" -ne "$NUM_TASKS" ]; then
     exit 1
 fi
 
-# ---- split into multiple array jobs if NUM_TASKS exceeds this cluster's MaxArraySize ----
-# MaxArraySize caps the actual --array INDEX VALUES usable, not just how many
-# tasks one job has - so a range like 1001-1744 fails too if 1744 itself is over
-# the cap. The fix is separate array jobs, each with its own small 1..N range and
-# a renumbered slice of sweep_list.tsv, not just slicing the original ID range.
-MAX_ARRAY_SIZE=$(scontrol show config 2>/dev/null | awk -F'= *' '/^MaxArraySize/ {print $2}' | tr -d '[:space:]')
+# ---- split into several array jobs if the task ids exceed MaxArraySize ----
+MAX_ARRAY_SIZE=$(scontrol show config 2>/dev/null | awk -F'= *' '/^MaxArraySize/ {print $2}' | tr -d '[:space:]' || true)
 case "$MAX_ARRAY_SIZE" in ''|*[!0-9]*) MAX_ARRAY_SIZE=0 ;; esac  # couldn't determine -> don't split
 
 if [ "$MAX_ARRAY_SIZE" -gt 0 ] && [ "$NUM_TASKS" -gt $((MAX_ARRAY_SIZE - 1)) ]; then
@@ -235,6 +202,18 @@ else
     excl_line='# (shared nodes; pass -x to submit_sweep.sh for --exclusive)'
 fi
 
+if [ -n "$JULIA_BIN" ]; then
+    julia_path_line="export PATH=\"$JULIA_BIN:\$PATH\""
+else
+    julia_path_line='# julia from the PATH of the submitting shell'
+fi
+
+if [ -n "$CONSTRAINT" ]; then
+    constraint_line="#SBATCH --constraint=$CONSTRAINT"
+else
+    constraint_line="# (no node constraint)"
+fi
+
 declare -a JOBIDS=()
 
 for c in $(seq 1 "$NUM_CHUNKS"); do
@@ -245,7 +224,7 @@ for c in $(seq 1 "$NUM_CHUNKS"); do
 
     if [ "$NUM_CHUNKS" -gt 1 ]; then
         CHUNK_LIST="$SWEEP_DIR/sweep_list_chunk${c}.tsv"
-        # renumber column 1 to a local 1..this_chunk_size range for this chunk's own --array
+        # renumber task ids to 1..this_chunk_size
         awk -F'\t' -v s="$start" -v e="$end" 'BEGIN{OFS="\t"} $1>=s && $1<=e {$1=$1-s+1; print}' "$SWEEP_LIST" > "$CHUNK_LIST"
         JOB="$SWEEP_DIR/job_script_chunk${c}.sh"
         job_name="${SWEEP_NAME}_c${c}"
@@ -255,7 +234,7 @@ for c in $(seq 1 "$NUM_CHUNKS"); do
         job_name="$SWEEP_NAME"
     fi
 
-    # ---- render this chunk's array job script (literal template + token substitution) ----
+    # ---- job script ----
     cat > "$JOB" <<'TEMPLATE'
 #!/bin/bash
 #SBATCH --job-name=@@NAME@@
@@ -264,8 +243,8 @@ for c in $(seq 1 "$NUM_CHUNKS"); do
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=16G
-#SBATCH --partition=big
-#SBATCH --constraint=Gold6338
+#SBATCH --partition=@@PARTITION@@
+@@CONSTRAINT@@
 @@EXCLUSIVE@@
 #SBATCH --array=1-@@NTASKS@@%@@THROTTLE@@
 #SBATCH --output=/dev/null
@@ -273,12 +252,14 @@ for c in $(seq 1 "$NUM_CHUNKS"); do
 
 set -euo pipefail
 
-export PATH="@@JULIA_BIN@@:$PATH"
+# -------- 1. environment --------
+@@JULIA_PATH@@
 
 SWEEP_LIST="@@SWEEP_LIST@@"
 FPFW_DIR="@@FPFW_DIR@@"
 
-# task id -> "id  folder  seed  resultDir  instance  instancePath"
+# -------- 2. look up the row in the TSV --------
+# row: id, folder, seed, resultDir, instance, instancePath
 LINE=$(awk -F'\t' -v id="${SLURM_ARRAY_TASK_ID}" '$1 == id {print; exit}' "$SWEEP_LIST")
 if [ -z "$LINE" ]; then
     echo "No sweep_list row for task ${SLURM_ARRAY_TASK_ID}" >&2
@@ -286,6 +267,7 @@ if [ -z "$LINE" ]; then
 fi
 IFS=$'\t' read -r _ FOLDER SEED RESULT_DIR INSTANCE INSTANCE_PATH <<< "$LINE"
 
+# -------- 3. redirect logs to the result folder --------
 BASENAME=$(basename "$INSTANCE" .mps.gz)
 BASENAME=$(basename "$BASENAME" .mps)
 INSTANCE_RESULT_DIR="$RESULT_DIR/$BASENAME"
@@ -299,6 +281,7 @@ echo "Config file: $RESULT_DIR/config.cfg"
 echo "Instance:    $INSTANCE_PATH"
 echo "Timestamp:   $(date '+%Y-%m-%d %H:%M:%S')"
 
+# -------- 4. run --------
 julia --project="$FPFW_DIR" "$FPFW_DIR/@@RUNNER@@" \
     "$INSTANCE_PATH" "$RESULT_DIR/config.cfg" "resultsDir=$INSTANCE_RESULT_DIR"
 TEMPLATE
@@ -310,7 +293,9 @@ TEMPLATE
         -e "s|@@NTASKS@@|$this_chunk_size|g" \
         -e "s|@@THROTTLE@@|$THROTTLE|g" \
         -e "s|@@EXCLUSIVE@@|$excl_line|g" \
-        -e "s|@@JULIA_BIN@@|$JULIA_BIN|g" \
+        -e "s|@@JULIA_PATH@@|$julia_path_line|g" \
+        -e "s|@@PARTITION@@|$PARTITION|g" \
+        -e "s|@@CONSTRAINT@@|$constraint_line|g" \
         -e "s|@@SWEEP_LIST@@|$CHUNK_LIST|g" \
         -e "s|@@FPFW_DIR@@|$FPFW_DIR|g" \
         -e "s|@@RUNNER@@|$RUNNER|g" \

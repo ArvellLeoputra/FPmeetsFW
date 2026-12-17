@@ -1,21 +1,7 @@
-# Combines N repeated run<k>.csv files from merge_single.sh (same instances, run
-# independently on the cluster N times) into one comparison table per instance, to see how much
-# rootTime varies run-to-run before deciding on a final keep/exclude threshold.
-#
-# This does NOT make the final keep/exclude call itself -- it just lays out the raw
-# numbers (all N rootTimes, mean, min, max, how many hit the 300s timelimit, all N
-# root LP iteration counts, and whether those iteration counts agree across runs)
-# so that decision can be made deliberately afterward. itersMatch=false pinpoints
-# instances where repeats did genuinely different work, not just took different wall
-# time -- worth a closer look before trusting the timing alone.
-#
-# Usage:
-#   julia --project scripts/aggregate_filter.jl <outCsv> <run1.csv> <run2.csv> ... <runN.csv>
-#
-# Example:
-#   julia --project scripts/aggregate_filter.jl ../compResult/filtering/exclusive/aggregated.csv \
-#       ../compResult/filtering/exclusive/run1.csv ../compResult/filtering/exclusive/run2.csv \
-#       ../compResult/filtering/exclusive/run3.csv
+# Compare repeated filter runs per instance: root time, time-limit hits, root LP iterations.
+# Each run is a task folder from filter_array.sh or a merged CSV.
+# Writes <outDir>/run<k>.csv for each folder and <outDir>/aggregated.csv.
+# Usage: julia --project scripts/instance_filter/compare_filter_runs.jl <outDir> <run1> <run2> ...
 
 struct Row
     nVars::String
@@ -27,32 +13,49 @@ struct Row
     nRootLPIters::Int
 end
 
-function readReport(path::String)::Dict{String, Row}
+# Data lines of one run: the merged CSV itself, or the second line of every task file in the folder.
+function runLines(path::String)::Vector{String}
+    isdir(path) || return collect(eachline(path))[2:end]
+    taskFiles = filter(f -> startswith(f, "task_") && endswith(f, ".csv"), readdir(path))
+    isempty(taskFiles) && error("No task_*.csv files found in $path")
+    sort!(taskFiles, by = f -> parse(Int, f[6:end-4]))
+    header = first(eachline(joinpath(path, taskFiles[1])))
+    rows = [collect(eachline(joinpath(path, f)))[2] for f in taskFiles]
+    return vcat([header], rows)
+end
+
+function readRun(path::String, mergedCsv::Union{String,Nothing})::Dict{String, Row}
+    lines = runLines(path)
+    if isdir(path)
+        write(mergedCsv, join(lines, "\n") * "\n")
+        println("Merged $(length(lines) - 1) task rows of $path -> $mergedCsv")
+        lines = lines[2:end]
+    end
     rows = Dict{String, Row}()
-    for (i, line) in enumerate(eachline(path))
-        i == 1 && continue   # header
+    for line in lines
         isempty(line) && continue
         parts = split(line, ',')
-        name = parts[1]
-        rows[name] = Row(parts[2], parts[3], parts[4], parts[5], parts[6], parse(Float64, parts[7]), parse(Int, parts[8]))
+        rows[parts[1]] = Row(parts[2], parts[3], parts[4], parts[5], parts[6], parse(Float64, parts[7]), parse(Int, parts[8]))
     end
     return rows
 end
 
 function main()
-    length(ARGS) >= 3 || error("Usage: julia --project scripts/aggregate_filter.jl <outCsv> <run1.csv> <run2.csv> ...")
+    length(ARGS) >= 3 || error("Usage: julia --project scripts/instance_filter/compare_filter_runs.jl <outDir> <run1> <run2> ...")
 
-    outCsv = ARGS[1]
+    outDir = ARGS[1]
     runPaths = ARGS[2:end]
     n = length(runPaths)
+    mkpath(outDir)
 
-    reports = [readReport(p) for p in runPaths]
+    reports = [readRun(p, joinpath(outDir, "run$k.csv")) for (k, p) in enumerate(runPaths)]
 
     allNames = sort(collect(keys(reports[1])))
     for r in reports[2:end]
-        allNames == sort(collect(keys(r))) || @warn "Instance sets differ between run reports -- some names may be missing in the output"
+        allNames == sort(collect(keys(r))) || @warn "Instance sets differ between runs, some names may be missing in the output"
     end
 
+    outCsv = joinpath(outDir, "aggregated.csv")
     open(outCsv, "w") do io
         header = "name,nBin,nInt,nCont," *
                   join(["rootTime_run$k" for k in 1:n], ",") *
@@ -95,7 +98,7 @@ function main()
         end
     end
 
-    println("Aggregated $n run reports across $(length(allNames)) instances -> $outCsv")
+    println("Compared $n runs across $(length(allNames)) instances -> $outCsv")
 end
 
 main()

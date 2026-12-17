@@ -1,21 +1,15 @@
 #!/bin/bash
+# Summarize one result folder (one config, one seed) into compResult/config_comparison/<folder>/.
+# Usage: ./summarize_folder.sh <folder> [cfgName]
+#   e.g. ./summarize_folder.sh lmo-ws/fpfw_lmo-ws_man_vanilla_unitary_on_s1
 
-# Summarize one result folder (one config, one seed): solved/failed counts, exit
-# reasons, and mean times of the successful runs. Writes the summary and per-instance
-# listings to compResult/config_comparison/<folder>/.
-#
-# Usage: ./analyze_results.sh <folder> [cfgName]
-#   folder   result folder relative to compResult/, e.g.
-#            lmo-ws/fpfw_lmo-ws_man_vanilla_unitary_on_s1
-#   cfgName  settings/<cfgName>.cfg, only used if the folder has no archived config.cfg
-
-PROJECT_DIR="${PROJECT_DIR:-/home/htc/aleoputra/project}"
-FPFW_DIR="$PROJECT_DIR/FPmeetsFW"
+FPFW_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+PROJECT_DIR="${PROJECT_DIR:-$(dirname "$FPFW_DIR")}"
 COMP_RESULT="$PROJECT_DIR/compResult"
 SETTINGS_DIR="$FPFW_DIR/settings"
 
 if [ $# -lt 1 ]; then
-    echo "Usage: ./analyze_results.sh <folder> [cfgName]" >&2
+    echo "Usage: ./summarize_folder.sh <folder> [cfgName]" >&2
     exit 1
 fi
 FOLDER="$1"
@@ -28,9 +22,7 @@ if ! command -v jq > /dev/null 2>&1; then
     exit 1
 fi
 
-# Prefer the config archived at submission time so results and settings stay
-# in sync even if settings/${CFG_NAME}.cfg has since been edited. Fall back
-# to the live settings file for runs submitted before this archiving existed.
+# prefer the config archived with the run over the current settings file
 RUN_CONFIG="$RESULT_DIR/config.cfg"
 if [ -f "$RUN_CONFIG" ]; then
     CONFIG="$RUN_CONFIG"
@@ -41,12 +33,9 @@ else
     exit 1
 fi
 
-# timeLimit is also needed below, in the FAILED-run reason strings
 TIME_LIMIT=$(grep '^timeLimit=' "$CONFIG" | cut -d'=' -f2)
 
-# Feature toggles gating which per-instance stats are worth printing below -
-# no point showing lock/dive/walksat/rand-feas-check stats when the run
-# never had that feature turned on (they'd just be constant zeros).
+# extension stats are only printed if the extension is on
 FW_LOCK_THRESHOLD=$(grep '^fwLockThreshold=' "$CONFIG" | cut -d'=' -f2)
 WALKSAT_PERTURB=$(grep '^walksatPerturb=' "$CONFIG" | cut -d'=' -f2)
 USE_DIVE=$(grep '^useDive=' "$CONFIG" | cut -d'=' -f2)
@@ -67,10 +56,7 @@ echo "==========================================================" >> "$SUMMARY"
 
 echo "DETAILED RESULTS" > "$DETAILED"
 echo "==========================================================" >> "$DETAILED"
-# Print every key in the archived config as-is, so a newly-added FPFWConfig
-# field shows up automatically instead of needing a matching line here.
-# `|| [ -n "$line" ]` catches a final line with no trailing newline (read
-# would otherwise return failure and skip it before the body ever runs).
+# copy the config into the report (|| catches a last line without newline)
 while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] && echo "  $line" >> "$DETAILED"
 done < "$CONFIG"
@@ -103,7 +89,7 @@ timelimit_count=0
 iterlimit_count=0
 fw_infeasible_count=0
 other_failure_count=0
-rr_found_count=0
+rfc_found_count=0
 found_binary=0
 found_ginteger=0
 failed_binary=0
@@ -119,7 +105,6 @@ declare -a found_perturbations=()
 for instance_dir in "$RESULT_DIR"/*/; do
     instance_dir="${instance_dir%/}"
     instance_name=$(basename "$instance_dir")
-    [ "$instance_name" = "result" ] && continue
 
     output_file="$instance_dir/slurm_job.out"
     results_json="$instance_dir/results.json"
@@ -150,17 +135,16 @@ for instance_dir in "$RESULT_DIR"/*/; do
         dive_calls=$(jq -r '.diveCalls' "$results_json")
         dive_time=$(awk -v t="$(jq -r '.diveTime' "$results_json")" 'BEGIN { printf "%.2f", t }')
         rfc_calls=$(jq -r '.rfcCalls' "$results_json")
-        rfc_probe_calls=$(jq -r '.rfcProbeCalls // "N/A"' "$results_json")  # absent in runs before this counter existed
+        rfc_probe_calls=$(jq -r '.rfcProbeCalls // "N/A"' "$results_json")
         objective=$(jq -r '.primalBound' "$results_json")
         gap_frac=$(jq -r '.gap' "$results_json")
         gap=$(awk -v g="$gap_frac" 'BEGIN { printf "%.2f", g * 100 }')
-        # heurTime/fwTime/etc. are meaningless when SCIP finished before the
-        # heuristic ever ran; blank them out so they render as N/A below.
+        # SCIP finished before the heuristic ran
         case "$exit_reason_code" in
             SCIP_*) heur_time="" ;;
         esac
     else
-        # No results.json means the run crashed before writing it.
+        # no results.json: the run crashed
         exit_reason_code="UNKNOWN"
         solution_found="false"
         total_time=""
@@ -188,28 +172,19 @@ for instance_dir in "$RESULT_DIR"/*/; do
         objective="N/A"
         gap="N/A"
     fi
-
-    failure_reason="None"
-    failure_type="None"
     this_was_found=0
 
     if [ "$exit_reason_code" = "SCIP_TIME_LIMIT" ]; then
-        failure_reason="SCIP_TIME_LIMIT (${TIME_LIMIT}s)"
-        failure_type="SCIP_TIMELIMIT"
         failed_count=$((failed_count + 1))
         scip_timelimit_count=$((scip_timelimit_count + 1))
         printf "%-35s %-8s %-8s %-8s %-15s %-50s\n" "$instance_name" "$binary_vars" "${integer_vars:-0}" "${continuous_vars:-0}" "${heur_time:-N/A}" "SCIP time limit (${TIME_LIMIT}s)" >> "$FAILED"
 
     elif [ "$exit_reason_code" = "TIME_LIMIT" ]; then
-        failure_reason="TIME_LIMIT (${TIME_LIMIT}s)"
-        failure_type="TIMELIMIT"
         failed_count=$((failed_count + 1))
         timelimit_count=$((timelimit_count + 1))
         printf "%-35s %-8s %-8s %-8s %-15s %-50s\n" "$instance_name" "$binary_vars" "${integer_vars:-0}" "${continuous_vars:-0}" "${heur_time:-N/A}" "Time limit (${TIME_LIMIT}s)" >> "$FAILED"
 
     elif [ "$exit_reason_code" = "ITER_LIMIT" ]; then
-        failure_reason="ITER_LIMIT"
-        failure_type="ITERLIMIT"
         failed_count=$((failed_count + 1))
         iterlimit_count=$((iterlimit_count + 1))
         printf "%-35s %-8s %-8s %-8s %-15s %-50s\n" "$instance_name" "$binary_vars" "${integer_vars:-0}" "${continuous_vars:-0}" "${heur_time:-N/A}" "Iteration limit reached" >> "$FAILED"
@@ -217,7 +192,7 @@ for instance_dir in "$RESULT_DIR"/*/; do
     elif [ "$solution_found" = "true" ]; then
         found_count=$((found_count + 1))
         this_was_found=1
-        { [ "$exit_reason_code" = "SOLUTION_RR" ] || [ "$exit_reason_code" = "SOLUTION_RFC" ]; } && rr_found_count=$((rr_found_count + 1))
+        [ "$exit_reason_code" = "SOLUTION_RFC" ] && rfc_found_count=$((rfc_found_count + 1))
         found_times+=("$total_time")
         found_heur_times+=("${heur_time:-0}")
         found_fw_iters+=("$fw_iterations")
@@ -229,18 +204,12 @@ for instance_dir in "$RESULT_DIR"/*/; do
             "$instance_name" "$binary_vars" "${integer_vars:-0}" "${continuous_vars:-0}" "$total_time" "${heur_time:-N/A}" "$fp_iterations" "$fw_iterations" "$restarts" "$perturbations" "$fmt_objective" "$gap" >> "$FOUND"
 
     elif [ "$exit_reason_code" = "INFEASIBLE_FW" ]; then
-        failure_reason="FW_INFEASIBLE"
-        failure_type="FW_INFEASIBLE"
         failed_count=$((failed_count + 1))
         fw_infeasible_count=$((fw_infeasible_count + 1))
         printf "%-35s %-8s %-8s %-8s %-15s %-50s\n" "$instance_name" "$binary_vars" "${integer_vars:-0}" "${continuous_vars:-0}" "${heur_time:-N/A}" "FW returns infeasible solution" >> "$FAILED"
 
     else
-        # Also catches SCIP_OPTIMAL / SCIP_INFEASIBLE / ... (SCIP finished before the
-        # heuristic ran). The instance selection excludes such instances, so in the
-        # benchmark runs this branch only sees crashes (no results.json).
-        failure_reason="UNKNOWN_ERROR"
-        failure_type="UNKNOWN"
+        # crashes, and SCIP_* exits (excluded from the benchmark set)
         failed_count=$((failed_count + 1))
         other_failure_count=$((other_failure_count + 1))
         printf "%-35s %-8s %-8s %-8s %-15s %-50s\n" "$instance_name" "$binary_vars" "${integer_vars:-0}" "${continuous_vars:-0}" "${heur_time:-N/A}" "${exit_reason_code}" >> "$FAILED"
@@ -326,8 +295,8 @@ echo "OVERALL STATISTICS"
 echo "=========================================================="
 echo "Total instances:    $total_count"
 echo "Solutions found:    $found_count ($(awk -v f="$found_count" -v t="$total_count" 'BEGIN {if(t>0) printf "%.2f", (f/t)*100; else print "0.00"}')%)"
-echo "  Via rfc:          $rr_found_count"
-echo "  Via pump loop:    $((found_count - rr_found_count))"
+echo "  Via randomized feasibility check: $rfc_found_count"
+echo "  Via pump loop:                   $((found_count - rfc_found_count))"
 echo "Failed:             $failed_count ($(awk -v f="$failed_count" -v t="$total_count" 'BEGIN {if(t>0) printf "%.2f", (f/t)*100; else print "0.00"}')%)"
 echo ""
 echo "BREAKDOWN BY INSTANCE TYPE"

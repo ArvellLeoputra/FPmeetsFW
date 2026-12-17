@@ -1,41 +1,20 @@
 #!/bin/bash
-
-# Compare aggregate stats across multiple FP-FW config runs, side by side.
-#
-# Each argument is a config name. If per-seed result folders "<config>_s<seed>"
-# exist under compResult/ (as produced by submit_sweep.sh), the
-# script aggregates them: it reports mean / sample SD / min / max of the solved
-# count across seeds, plus per-seed means of the other columns. If no seed
-# folders are found it falls back to a single folder named exactly <config>,
-# reported as SEEDS=1, SD=0.
-#
-# For each folder it reads compResult/config_comparison/<folder>/solution_summary.txt,
-# generating it via analyze_results.sh first if missing.
-#
-# Writes into compResult/config_comparison/:
-#   config_comparison.txt          leaderboard (one row per config)
-#   config_comparison.csv          one row per config, with SD/min/max
-#   config_comparison_by_seed.csv  one row per (config, seed) - use this for
-#                                  per-seed significance tests / plots
-#
-# Usage:
-#   ./analyze_configs.sh <config1> [config2] ...
-#
-# Example (aggregates the _s1, _s2, _s3 folders of each config):
-#   ./analyze_configs.sh lmo-ws/fpfw_lmo-ws_man_vanilla_unitary_on \
-#       extensions/fpfw_extensions_man_vanilla_unitary_walksat
+# Compare configs side by side, aggregated over their _s<seed> folders.
+# Output: compResult/config_comparison/config_comparison{.txt,.csv,_by_seed.csv}
+# Usage: ./analyze_configs.sh <config> [<config> ...]
+#   e.g. ./analyze_configs.sh lmo-ws/fpfw_lmo-ws_man_vanilla_unitary_on extensions/fpfw_extensions_man_vanilla_unitary_walksat
 
 if [ $# -lt 1 ]; then
     echo "Usage: ./analyze_configs.sh <config1> [config2] ..." >&2
     exit 1
 fi
 
-PROJECT_DIR="${PROJECT_DIR:-/home/htc/aleoputra/project}"
+PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"   # holds compResult/
 COMP_RESULT="$PROJECT_DIR/compResult"
 SCRIPT_DIR="$(dirname "$0")"
 
 if ! command -v jq > /dev/null 2>&1; then
-    echo "Error: jq not found; required (via analyze_results.sh) to parse results.json" >&2
+    echo "Error: jq not found; required (via summarize_folder.sh) to parse results.json" >&2
     exit 1
 fi
 
@@ -45,35 +24,29 @@ TABLE="$OUT_DIR/config_comparison.txt"
 CSV="$OUT_DIR/config_comparison.csv"
 BYSEED_CSV="$OUT_DIR/config_comparison_by_seed.csv"
 
-# Extract one labeled numeric field from a solution_summary.txt, e.g.
-#   field summary.txt "Total instances:"   -> "208"
+# numeric value after a label in solution_summary.txt
 field() {
     local file="$1" label="$2"
     grep -F "$label" "$file" | head -1 | sed -E "s/^[[:space:]]*${label//\//\\/}[[:space:]]*//" | awk '{print $1}'
 }
 
-# Ensure compResult/config_comparison/<folder>/solution_summary.txt exists.
-# Returns 0 on success. analyze_results.sh reads the folder's archived config.cfg.
+# create or refresh the folder's solution_summary.txt
 ensure_summary() {
     local folder="$1"
     local summary="$COMP_RESULT/config_comparison/$folder/solution_summary.txt"
     local stale=0
     if [ -f "$summary" ]; then
-        # Regenerate if any results.json in the source folder is newer than the cached
-        # summary (e.g. the sweep was rerun) - existence alone isn't enough to trust it.
+        # stale if any results.json is newer than the summary
         [ -n "$(find "$COMP_RESULT/$folder" -name results.json -newer "$summary" -print -quit 2>/dev/null)" ] && stale=1
     fi
     if [ ! -f "$summary" ] || [ "$stale" = 1 ]; then
-        echo "No summary yet (or stale) for $folder, generating via analyze_results.sh..." >&2
-        ( cd "$SCRIPT_DIR" && ./analyze_results.sh "$folder" > /dev/null )
+        echo "No summary yet (or stale) for $folder, generating via summarize_folder.sh..." >&2
+        ( cd "$SCRIPT_DIR" && ./summarize_folder.sh "$folder" > /dev/null )
     fi
     [ -f "$summary" ]
 }
 
-# Warn (don't fail) if the folders being compared were run against different
-# instance sets - e.g. miplib_selected was changed between runs. Folders from
-# before instance_manifest.txt existed have no manifest and are skipped, not
-# flagged. Compares every folder against the first one that has a manifest.
+# warn if a folder was run on a different instance set than the first one
 REF_MANIFEST=""
 REF_MANIFEST_FOLDER=""
 check_instance_manifest() {
@@ -90,8 +63,7 @@ check_instance_manifest() {
     fi
 }
 
-# mean / sample-SD / min / max of numbers read from stdin (one per line).
-# Prints "mean sd min max"; SD is 0 when n < 2.
+# "mean sd min max" of stdin, sample SD
 statline() {
     awk '
         { v = $1 + 0; x[NR] = v; s += v
@@ -106,7 +78,7 @@ statline() {
         }'
 }
 
-# mean of numbers read from stdin (one per line).
+# mean of stdin
 meanline() {
     awk '{ s += $1; n++ } END { if (n == 0) print 0; else printf "%.2f\n", s / n }'
 }
@@ -116,12 +88,12 @@ echo "config,seed,folder,solved,solve_pct,failed,time_limit,scip_time_limit,iter
 declare -a rows=()
 
 for config in "$@"; do
-    # Decide grouped (per-seed) vs single folder.
+    # seed folders if present, else the folder itself
     seed_folders=()
     for d in "$COMP_RESULT/${config}"_s*/; do
         [ -d "$d" ] || continue
-        rel="${d%/}"                    # strip trailing slash
-        rel="${rel#"$COMP_RESULT"/}"    # strip the compResult/ prefix, KEEP any subdirs (e.g. "run1/")
+        rel="${d%/}"
+        rel="${rel#"$COMP_RESULT"/}"
         seed_folders+=("$rel")
     done
 
@@ -190,9 +162,7 @@ for config in "$@"; do
     at_mean=$(printf '%s' "$time_list"   | meanline)
     ah_mean=$(printf '%s' "$heur_list"   | meanline)
 
-    # sort key | config | seeds | solved_mean | solved_sd | solved_min | solved_max
-    #   | solve%_mean | failed_mean | tl_mean | scip_tl_mean | iter_mean
-    #   | fw_infeas_mean | unknown_mean | total | avg_time_mean | avg_heur_mean
+    # sort key first, then the columns of the table
     rows+=("${sv_mean}|${config}|${nseeds}|${sv_mean}|${sv_sd}|${sv_min}|${sv_max}|${pc_mean}|${fl_mean}|${tl_mean}|${stl_mean}|${il_mean}|${fi_mean}|${un_mean}|${total_val:-0}|${at_mean}|${ah_mean}")
 done
 
@@ -201,11 +171,11 @@ if [ ${#rows[@]} -eq 0 ]; then
     exit 1
 fi
 
-# Best mean solve count first
+# most solved first
 IFS=$'\n' sorted=($(printf '%s\n' "${rows[@]}" | sort -t'|' -k1,1rn))
 unset IFS
 
-# CONFIG column width: widest config name in this comparison (min 16, e.g. for "CONFIG" header)
+# CONFIG column width
 CFG_W=6
 for row in "${sorted[@]}"; do
     IFS='|' read -r _ config _ <<< "$row"

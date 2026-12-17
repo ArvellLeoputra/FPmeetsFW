@@ -1,28 +1,12 @@
-# Filtering MIPLIB 2017 benchmark instances
-#
-# For each instance solves ONLY the root node (node_limit=1) with
-# minimal_setup and presolve enabled and flags instances that should
-# be EXCLUDED from the FPFW benchmark if the root solve shows:
-#   - no binary/general-integer variables (pure LP)
-#   - root node already solved to optimality (nothing for a primal heuristic to do)
-#   - infeasible or unbounded
-#   - root LP/presolve did not finish within rootTimeLimit
-#
-# This intentionally reuses src/scip/setup.jl (minimal_setup) so the "no
-# heuristics, no cuts, no separators" configuration matches the rest of the
-# codebase exactly, rather than redefining it here.
-#
-# Usage (from the repo root):
-#   julia --project scripts/filter_instances.jl <instance_dir> [output.csv] [rootTimeLimit] [mode]
-#   mode: run (default, sequential + resumable) | task
-#
-# Example:
-#   julia --project scripts/filter_instances.jl ./miplib_full filter_report.csv 300.0
+# Root-node check of MIPLIB instances, flags the ones to exclude.
+# Usage, all instances or one SLURM array task:
+#   julia --project scripts/instance_filter/filter_instances.jl <instance_dir> [out.csv] [rootTimeLimit]
+#   julia --project scripts/instance_filter/filter_instances.jl <instance_dir> <outDir> <rootTimeLimit> task <taskIndex>
 
 using JuMP
 using SCIP
 
-include("../src/scip/setup.jl")
+include("../../src/scip/setup.jl")
 
 struct RootSolve
     readOk::Bool
@@ -52,6 +36,10 @@ struct InstanceReport
     reason::String
 end
 
+const CSV_HEADER = "name,nVars,nBin,nInt,nCont,status,rootTime,nRootLPIters,presolTime,solveTime,exclude,reason"
+
+csvRow(r::InstanceReport) = "$(r.name),$(r.nVars),$(r.nBin),$(r.nInt),$(r.nCont),$(r.status),$(round(r.rootTime,digits=3)),$(r.nRootLPIters),$(round(r.presolTime,digits=3)),$(round(r.solveTime,digits=3)),$(r.exclude),\"$(r.reason)\""
+
 function classifyStatus(scip::SCIP.SCIPData)
     status = SCIP.SCIPgetStatus(scip)
     if status == SCIP.SCIP_STATUS_OPTIMAL
@@ -69,12 +57,9 @@ function classifyStatus(scip::SCIP.SCIPData)
     end
 end
 
-# Reads filePath fresh and solves ONLY the root node with all heuristics,
-# cuts, and separators disabled (checkInstance always passes presolve=true).
+# Solve only the root node of one instance.
 function solveRoot(filePath::String, rootTimeLimit::Float64, presolve::Bool)::RootSolve
-    # Clock starts before model setup/file read, matching runner.jl's globalStartTime
-    # placement, so rootTime here is measured over the same window the real FPFW run's
-    # totalTime covers (setup + read + solve), not just the SCIPsolve call.
+    # timed over setup + read + solve, like totalTime in the FPFW run
     startT = time()
 
     model = minimal_setup(time_limit=rootTimeLimit, node_limit=1, presolve=presolve)
@@ -102,8 +87,7 @@ function solveRoot(filePath::String, rootTimeLimit::Float64, presolve::Bool)::Ro
 
     status = classifyStatus(scip)
 
-    # nRootLPIters is a hardware-independent work count.
-    # presolTime/solveTime are SCIP's own clocks, excluding read/setup overhead
+    # SCIP's own clocks, without read and setup
     nRootLPIters = SCIP.SCIPgetNRootLPIterations(scip)
     presolTime = SCIP.SCIPgetPresolvingTime(scip)
     solveTime = SCIP.SCIPgetSolvingTime(scip)
@@ -140,7 +124,6 @@ function checkInstance(filePath::String, rootTimeLimit::Float64)::InstanceReport
         exclude = true
         reason = "root LP/presolve did not finish within rootTimeLimit=$(rootTimeLimit)s"
     elseif r.rootTime > rootTimeLimit
-        # rootTime includes read+setup+solve time, while SCIP's own solveTime/presolTime clocks do not
         exclude = true
         reason = "total root-check time (read+setup+solve = $(round(r.rootTime, digits=1))s) exceeded rootTimeLimit=$(rootTimeLimit)s"
     end
@@ -157,13 +140,8 @@ function findInstanceFiles(instanceDir::String)
     return files
 end
 
-# Runs every instance in instanceDir sequentially (root node, presolve on) and writes the
-# report incrementally (flushed after every instance, so progress is visible live and
-# survives a crash/kill partway through).
-#
-# Resumable: if outCsv already has rows (from a previous killed/crashed run), already-processed
-# instances are skipped and new results are appended.
-function run(instanceDir::String, outCsv::String, rootTimeLimit::Float64)
+# Check all instances in a row, skipping those already in outCsv.
+function runAll(instanceDir::String, outCsv::String, rootTimeLimit::Float64)
     files = findInstanceFiles(instanceDir)
 
     done = alreadyProcessed(outCsv)
@@ -176,7 +154,7 @@ function run(instanceDir::String, outCsv::String, rootTimeLimit::Float64)
 
     open(outCsv, fileMode) do io
         if fileMode == "w"
-            println(io, "name,nVars,nBin,nInt,nCont,status,rootTime,nRootLPIters,presolTime,solveTime,exclude,reason")
+            println(io, CSV_HEADER)
             flush(io)
         end
 
@@ -191,7 +169,7 @@ function run(instanceDir::String, outCsv::String, rootTimeLimit::Float64)
             println(r.exclude ? "EXCLUDE ($(r.reason))" : "keep")
             flush(stdout)
 
-            println(io, "$(r.name),$(r.nVars),$(r.nBin),$(r.nInt),$(r.nCont),$(r.status),$(round(r.rootTime,digits=3)),$(r.nRootLPIters),$(round(r.presolTime,digits=3)),$(round(r.solveTime,digits=3)),$(r.exclude),\"$(r.reason)\"")
+            println(io, csvRow(r))
             flush(io)
         end
     end
@@ -204,8 +182,7 @@ function run(instanceDir::String, outCsv::String, rootTimeLimit::Float64)
     println("Report written to $outCsv")
 end
 
-# Reads the name column of an already-written report CSV (if any), so a run
-# can be resumed instead of restarted from scratch after a crash/kill.
+# instance names already in outCsv
 function alreadyProcessed(outCsv::String)::Set{String}
     done = Set{String}()
     if isfile(outCsv)
@@ -219,15 +196,7 @@ function alreadyProcessed(outCsv::String)::Set{String}
     return done
 end
 
-# Runs a SINGLE instance (root node, presolve on, see checkInstance) selected by its
-# 1-based position in the sorted instance directory listing, and writes exactly one
-# CSV row (with header) to outDir/task_<taskIndex>.csv. Meant for SLURM array jobs:
-# one array task = one instance, so all instances run in parallel instead of
-# sequentially. Combine the per-task files afterward with scripts/merge_single.sh.
-#
-# Solves the instance twice in this one process - a discarded JIT warm-up, then the
-# real, JIT-free measurement that gets written out (same pattern as clean.jl for
-# the main heuristic). Each array task's own wall time roughly doubles as a result.
+# Check the taskIndex-th instance and write outDir/task_<taskIndex>.csv.
 function runTask(instanceDir::String, outDir::String, rootTimeLimit::Float64, taskIndex::Int)
     files = findInstanceFiles(instanceDir)
     if taskIndex < 1 || taskIndex > length(files)
@@ -239,12 +208,10 @@ function runTask(instanceDir::String, outDir::String, rootTimeLimit::Float64, ta
     println("[task $taskIndex/$(length(files))] $f ...")
     flush(stdout)
 
-    # Discarded warm-up: same instance, same process, so the real solve below runs fully compiled.
+    # untimed warm-up solve, like clean.jl
     checkInstance(path, rootTimeLimit)
 
-    # Force the warm-up's SCIP model to be freed now, not whenever the GC gets to it -
-    # otherwise it can still be alive while the real solve below builds its own model,
-    # roughly doubling peak memory for a moment.
+    # free the warm-up model before the second solve
     GC.gc()
 
     r = checkInstance(path, rootTimeLimit)
@@ -252,8 +219,8 @@ function runTask(instanceDir::String, outDir::String, rootTimeLimit::Float64, ta
     mkpath(outDir)
     outPath = joinpath(outDir, "task_$(taskIndex).csv")
     open(outPath, "w") do io
-        println(io, "name,nVars,nBin,nInt,nCont,status,rootTime,nRootLPIters,presolTime,solveTime,exclude,reason")
-        println(io, "$(r.name),$(r.nVars),$(r.nBin),$(r.nInt),$(r.nCont),$(r.status),$(round(r.rootTime,digits=3)),$(r.nRootLPIters),$(round(r.presolTime,digits=3)),$(round(r.solveTime,digits=3)),$(r.exclude),\"$(r.reason)\"")
+        println(io, CSV_HEADER)
+        println(io, csvRow(r))
     end
 
     println(r.exclude ? "EXCLUDE ($(r.reason))" : "keep")
@@ -262,9 +229,8 @@ end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     if length(ARGS) < 1
-        error("Usage: julia --project scripts/filter_instances.jl <instance_dir> [output.csv] [rootTimeLimit] [mode]\n" *
-              "  mode: run (default, sequential + resumable) | task\n" *
-              "  task mode: julia --project scripts/filter_instances.jl <instance_dir> <outDir> <rootTimeLimit> task <taskIndex>")
+        error("Usage: julia --project scripts/instance_filter/filter_instances.jl <instance_dir> [out.csv] [rootTimeLimit]\n" *
+              "       julia --project scripts/instance_filter/filter_instances.jl <instance_dir> <outDir> <rootTimeLimit> task <taskIndex>")
     end
     instanceDir = ARGS[1]
     outArg = length(ARGS) >= 2 ? ARGS[2] : "filter_report.csv"
@@ -272,7 +238,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     mode = length(ARGS) >= 4 ? ARGS[4] : "run"
 
     if mode == "run"
-        run(instanceDir, outArg, rootTimeLimit)
+        runAll(instanceDir, outArg, rootTimeLimit)
     elseif mode == "task"
         length(ARGS) >= 5 || error("task mode requires a 5th argument: taskIndex")
         runTask(instanceDir, outArg, rootTimeLimit, parse(Int, ARGS[5]))
