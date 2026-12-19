@@ -9,14 +9,15 @@ The fields can be set via a configuration file or command-line arguments.
     runName::String = "fpfw"
     "time budget in seconds for the FPFW heuristic only"
     timeLimit::Float64 = 300.0
-    "SCIP's own presolve/root-LP deadline; 0 reuses timeLimit"
+    "SCIP's own presolve/root-LP deadline, 0 reuses timeLimit"
     scipTimeLimit::Float64 = 0.0
     "apply presolving to the original problem before running the heuristic"
     presolve::Bool = true
     "random seed for reproducibility"
     seed::Int = 42
-    "verbosity level (0: summary only, 1: pump table, 2: per-iteration debug, 3: iteration diagnostics)"
-    verbose::Int = 0
+    "output level, also used as SCIP's display/verblevel: 0 summary only, 1 pump table,
+    2 one debug line per iteration, 3 adds SCIP's log and the xRound and xProj vectors"
+    verbose::Int = 1
 
     # --- Feasibility Pump ---
     "objective weight for objective feasibility pump"
@@ -25,18 +26,18 @@ The fields can be set via a configuration file or command-line arguments.
     alphaFactor::Float64 = DEF_ALPHA_FACTOR
     "pump rounding step: use a randomized threshold (Bertacco et al., 2007)"
     randRound::Bool = false
-    "probabilistically round the current LP point x as a cheap feasibility attempt;
+    "probabilistically round the current LP point x as a cheap feasibility attempt,
     independent of the pump's own rounding"
     randFeasCheck::Bool = false
     "WalkSAT perturb: when there aren't enough fractional variables to flip,
     pull extras from the support of currently-violated LP rows"
-    walksatPerturb::Bool = true
+    walksatPerturb::Bool = false
     "fallback each iteration: when xRound isn't accepted, fix integers to xRound and
     solve the LP to recover feasible continuous values"
     useDive::Bool = false
-    "unitary only: perturb/restart on an exact repeat of the rounded point; false relies on pump stagnation alone"
+    "unitary only: perturb/restart on an exact repeat of the rounded point, false relies on pump stagnation alone"
     exactCycleCheck::Bool = true
-    "perturb/restart when the projection distance stops improving (Algorithm 4.1); false leaves only the exact test (unitary)"
+    "perturb/restart when the projection distance stops improving, false leaves only the exact test (unitary)"
     pumpStagnation::Bool = true
 
     # --- Frank-Wolfe ---
@@ -55,23 +56,21 @@ The fields can be set via a configuration file or command-line arguments.
     fwWarmStart::Bool = false
     "round from a weighted-random active-set atom instead of xFrac (needs fwWarmStart, fwVariant != :vanilla)"
     fwActiveSetRound::Bool = false
-    "stagnationCount needed before fwActiveSetRound kicks in; 0 = every iteration"
+    "stagnationCount needed before fwActiveSetRound kicks in, 0 = every iteration"
     fwActiveSetRoundStagnation::Int = 0
-    "stagnationCount ceiling for fwActiveSetRound (excludes it once perturb would also fire); 0 = no ceiling"
+    "stagnationCount ceiling for fwActiveSetRound (excludes it once perturb would also fire), 0 = no ceiling"
     fwActiveSetRoundMaxStagnation::Int = 0
-    "non-unitary only: active-set-rounding shakes tried before each perturb once stagnated; 0 disables"
+    "non-unitary only: active-set-rounding shakes tried before each perturb once stagnated, 0 disables"
     fwAsrShakes::Int = 0
     "drop the active set after a perturbation or restart, so the next FW call starts from xFrac alone (needs fwWarmStart, fwVariant != :vanilla)"
     fwResetOnEscape::Bool = false
     "use the raw SCIP-LPI LMO and seed its basis from SCIP's LP basis (vs the MOI-based LMO)"
     lmoWarmStart::Bool = true
-    "simplex for the warm-started LMO solves: dual or primal"
-    lmoPrimalSimplex::Bool = false
-    "stop a FW projection early after this many non-improving dual_gap steps in a row; 0 disables"
+    "stop a FW projection early after this many non-improving dual_gap steps in a row, 0 disables"
     fwStallMaxIters::Int = DEF_FW_STALL_MAX_ITERS
     "relative dual_gap improvement needed to reset fwStallMaxIters's counter"
     fwMinImprovement::Float64 = DEF_FW_MIN_IMPROVEMENT
-    "consecutive stable pump iterations before a smooth-norm variable's LMO bounds get locked; 0 disables"
+    "consecutive stable pump iterations before a smooth-norm variable's LMO bounds get locked, 0 disables"
     fwLockThreshold::Int = DEF_FW_LOCK_THRESHOLD
     "max fraction of ncols newly locked per pump iteration"
     fwLockMaxFrac::Float64 = DEF_FW_LOCK_MAX_FRAC
@@ -108,18 +107,18 @@ A struct that holds the statistics of a run of the FPFW heuristic.
 Used for logging and reporting purposes.
 """
 @kwdef mutable struct FPFWStats
-    "objective bound and final gap"
+    "best objective value found, the primal bound at the end of the run"
     primalBound::Float64 = Inf
-    "known optimal/best-known objective for this instance (MIPLIB .solu), NaN if not found"
+    "known optimal/best-known objective, NaN if not found"
     knownOptimal::Float64 = NaN
-    "primal gap vs knownOptimal, not vs SCIP's own dual bound"
+    "relative gap between primalBound and knownOptimal, Inf without a solution, NaN without a known optimum"
     gap::Float64 = Inf
 
-    "primal integral tracking"
+    # Primal integral tracking
     primalIntegral::Float64 = 0.0
     primalEvents::Vector{Tuple{Float64, Float64}} = Tuple{Float64, Float64}[]
 
-    "time tracking in seconds"    
+    # Time tracking in seconds
     totalTime::Float64 = 0.0
     rootTime::Float64 = 0.0
     heurTime::Float64 = 0.0
@@ -128,34 +127,35 @@ Used for logging and reporting purposes.
     diveTime::Float64 = 0.0
     lmoSetupTime::Float64 = 0.0
 
-    "iteration statistics"
+    # Iteration statistics
     pumpIterations::Int = 0
     fwIterations::Int = 0
     lmoSimplexIters::Int = 0
 
-    "FW dual-gap tracking: sum/count of the final dual_gap reached by each FW-projection call, for a per-solve mean"
+    # FW dual-gap tracking: sum/count of the final dual_gap reached by each FW-projection call, for a per-solve mean
     sumFwGap::Float64 = 0.0
     fwGapSamples::Int = 0
+
     "times xRound was rounded from a sampled active-set atom instead of xFrac"
     activeSetRoundCount::Int = 0
     "times a stagnation escape used an active-set shake instead of a perturb"
     asrShakeCount::Int = 0
 
-    "lock-feature statistics"
+    # Lock-feature statistics
     lockVarsPeak::Int = 0
     lockInfeasibleRetries::Int = 0
     lockRejected::Int = 0
     lockCheckSimplexIters::Int = 0
-    
+
     "times randFeasCheck! was called (pump iteration >= 2), including immediate returns"
     rfcCalls::Int = 0
-    "times randFeasCheck! actually rounded and submitted probes (1..DEF_RAND_FEAS_MAX_FRAC fractional integers)"
+    "times randFeasCheck! rounded and submitted probes (1..DEF_RAND_FEAS_MAX_FRAC fractional integers)"
     rfcProbeCalls::Int = 0
     diveCalls::Int = 0
-    "times submitSolution(xRound) actually ran (vs pumpIterations — the gap is the repeatRound skip)"
+    "times submitSolution(xRound) was called (differs from pumpIterations by the repeatRound skips)"
     roundSubmits::Int = 0
 
-    "perturbation and restart statistics"
+    # Perturbation and restart statistics
     perturbCount::Int = 0
     restartCount::Int = 0
     "times the WalkSAT fallback fired inside perturb"
@@ -163,7 +163,7 @@ Used for logging and reporting purposes.
     "pump iteration at the first successful perturb, 0 if none occurred"
     firstPerturbation::Int = 0
 
-    "solution status"
+    # Solution status
     solutionFound::Bool = false
     exitReason::FPFWExitReason = NONE
 end
@@ -182,28 +182,26 @@ end
 
 """
 LPILMO
-A struct that implements a linear minimization oracle (LMO) for the 
+A struct that implements a linear minimization oracle (LMO) for the
 Frank-Wolfe algorithm using SCIP's LPI interface.
 """
 @kwdef struct LPILMO <: FrankWolfe.LinearMinimizationOracle
     "LPI pointer"
     lpi::Ptr{SCIP.SCIP_LPI}
-    "number of columns and rows in the LMO"
+    # Number of columns and rows in the LMO
     ncols::Int32
     nrows::Int32
-    "original LP row count, LB, and UB before the manhattan aux block"
+    "0-based column indices 0:ncols-1, for setting the whole objective"
+    colIdx::Vector{Cint}
+    # Original LP row count, LB, and UB before the manhattan aux block
     origNrows::Int32
     origLb::Vector{Float64}
     origUb::Vector{Float64}
-    "verbosity level"
-    verbose::Int
     "deadline to stop the current LP solve"
     deadline::Base.RefValue{Float64}
-    "solve the projection LPs with the primal simplex instead of the dual"
-    primal::Bool = false
     "cumulative simplex iterations"
     simplexIters::Base.RefValue{Int}
-    "most recent viable basis seen right after a real solve with no locks active"
+    # Basis of the last successful LMO solve without locks
     fallbackCstat::Base.RefValue{Vector{Cint}}
     fallbackRstat::Base.RefValue{Vector{Cint}}
 end
@@ -216,15 +214,15 @@ struct LMODeadlineExceeded <: Exception end
 
 """
 LMOPrimalInfeasible
-Thrown when the LP solve finds no feasible point — usually locked variables clashing.
+Thrown when the LP solve finds no feasible point, usually because locked variables clash.
 Caller unlocks everything and retries once.
 """
 struct LMOPrimalInfeasible <: Exception end
 
 """
 LMOSolverError
-Thrown when the solver itself errors (SCIP_LPERROR), not a real infeasibility.
-Caller gives up on this projection cleanly instead of crashing.
+Thrown when the LP solver fails (SCIP_LPERROR), as opposed to an infeasible LP.
+During a projection, the pump then ends with INFEASIBLE_FW.
 """
 struct LMOSolverError <: Exception end
 
@@ -263,9 +261,9 @@ except `stage1NoImpr`, which is a stage-1-only signal and is never reset on tran
     stage1NoImpr::Int = 0
     "lowest FW projection objective seen this stage, reset only on transition"
     closestDist::Float64 = Inf
-    "FW projection that achieved closestDist (LP-feasible); the stage-2 FW start at the transition"
+    "FW projection that achieved closestDist (LP-feasible), used as the stage-2 FW start at the transition"
     closestFrac::Vector{Float64}
-    "the rounding that projection was aimed at; the stage-2 rounding target on the first iteration"
+    "the rounding that projection was aimed at, used as the stage-2 rounding target on the first iteration"
     closestRound::Vector{Float64}
     "set by transitionToStage2!, cleared after one iteration: the next rounding targets closestRound"
     transitioned::Bool = false
@@ -281,7 +279,7 @@ A struct that holds the LP data for the FPFW heuristic,
 received from getLPInfo function in src/scip/queries.jl
 """
 @kwdef struct LPInfo
-    "columns and rows of the LP, as SCIP pointers"
+    # Columns and rows of the LP, as SCIP pointers
     lpCols::Vector{Ptr{SCIP.SCIP_COL}}
     lpRows::Vector{Ptr{SCIP.SCIP_ROW}}
     "coefficient per LP column"
@@ -298,7 +296,7 @@ received from getLPInfo function in src/scip/queries.jl
     gIntIdx::Vector{Int}
     "indices of all integer variables"
     intIdx::Vector{Int}
-    "number of columns and rows in the LP"
+    # Number of columns and rows in the LP
     ncols::Int32
     nrows::Int32
     "initial solution vector (LP-feasible)"
@@ -324,7 +322,7 @@ A struct that holds the runtime data for a run of the FPFW heuristic.
     "cap on gIntFlipBudget, set once from the problem's general-integer count"
     gIntFlipBudgetCap::Int = 0
     "MOI-path only: per general-integer, the two |x - xRound| constraint handles, rewritten each
-    iteration with the current rounding target. The LPI path needs no equivalent — LPIupdateRounding!
+    iteration with the current rounding target. The LPI path does not need this, since LPIupdateRounding!
     addresses the aux rows by their integer position (appended after the original nrows rows) instead."
     auxConstraintRefs::Vector{Tuple{MOI.ConstraintIndex, MOI.ConstraintIndex}} = Tuple{MOI.ConstraintIndex, MOI.ConstraintIndex}[]
 end
@@ -333,6 +331,7 @@ end
 FPFWHeuristic
 A struct that implements the FPFW heuristic as a SCIP plugin.
 """
+# Mutable because SCIP.jl requires heuristic types to be mutable
 mutable struct FPFWHeuristic <: SCIP.Heuristic
     config::FPFWConfig
     data::FPFWRunData

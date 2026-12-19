@@ -1,17 +1,17 @@
 #!/bin/bash
 # Rerun one instance into an existing result folder (e.g. after a crashed task).
 # Usage: ./rerun_instance.sh [-R] [-x] <instance> <folder> [walltime]
-#   -R   run via clean.jl (untimed warm-up solve first)
+#   -R   run via warmup.jl (untimed warm-up solve first)
 #   -x   exclusive node, use it if the sweep ran with -x
-#   e.g. ./rerun_instance.sh -R neos-5114902-kasavu dive-fix/fpfw_extensions_man_vanilla_unitary_dive_s1
+#   e.g. ./rerun_instance.sh -R neos-5114902-kasavu dive-fix/fpfw_extens_man_vanilla_unitary_dive_s1
 
 set -euo pipefail
 
-USE_CLEAN=0
+USE_WARMUP=0
 EXCLUSIVE=0
 while getopts "Rx" opt; do
     case "$opt" in
-        R) USE_CLEAN=1 ;;
+        R) USE_WARMUP=1 ;;
         x) EXCLUSIVE=1 ;;
         *) echo "Usage: ./rerun_instance.sh [-R] [-x] <instance> <folder> [walltime]" >&2; exit 1 ;;
     esac
@@ -28,7 +28,7 @@ FOLDER="$2"
 TIME_LIMIT="${3:-1:00:00}"
 
 RUNNER="main.jl"
-[ "$USE_CLEAN" = 1 ] && RUNNER="clean.jl"
+[ "$USE_WARMUP" = 1 ] && RUNNER="warmup.jl"
 
 FPFW_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"   # repo root
 PROJECT_DIR="${PROJECT_DIR:-$(dirname "$FPFW_DIR")}"                # holds compResult/ and instances/

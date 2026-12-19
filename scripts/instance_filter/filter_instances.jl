@@ -208,7 +208,7 @@ function runTask(instanceDir::String, outDir::String, rootTimeLimit::Float64, ta
     println("[task $taskIndex/$(length(files))] $f ...")
     flush(stdout)
 
-    # untimed warm-up solve, like clean.jl
+    # untimed warm-up solve, like warmup.jl
     checkInstance(path, rootTimeLimit)
 
     # free the warm-up model before the second solve

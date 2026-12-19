@@ -2,14 +2,15 @@
 # Compare configs side by side, aggregated over their _s<seed> folders.
 # Output: compResult/config_comparison/config_comparison{.txt,.csv,_by_seed.csv}
 # Usage: ./analyze_configs.sh <config> [<config> ...]
-#   e.g. ./analyze_configs.sh lmo-ws/fpfw_lmo-ws_man_vanilla_unitary_on extensions/fpfw_extensions_man_vanilla_unitary_walksat
+#   e.g. ./analyze_configs.sh lmo-ws/fpfw_lmo-ws_man_vanilla_unitary_on extensions/fpfw_extens_man_vanilla_unitary_walksat
 
 if [ $# -lt 1 ]; then
     echo "Usage: ./analyze_configs.sh <config1> [config2] ..." >&2
     exit 1
 fi
 
-PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"   # holds compResult/
+FPFW_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"   # repo root
+PROJECT_DIR="${PROJECT_DIR:-$(dirname "$FPFW_DIR")}"                # holds compResult/
 COMP_RESULT="$PROJECT_DIR/compResult"
 SCRIPT_DIR="$(dirname "$0")"
 

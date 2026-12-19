@@ -3,6 +3,7 @@ module FPmeetsFW
 using JuMP
 using SCIP
 using FrankWolfe
+using LinearAlgebra: norm
 using Random
 using Printf
 using Dates
@@ -23,6 +24,8 @@ include("scip/submit.jl")
 
 include("fw/lmoMOI.jl")
 include("fw/lmoLPI.jl")
+include("fw/linesearch.jl")
+include("fw/diagnostics.jl")
 include("fw/driver.jl")
 
 include("heur/pump.jl")

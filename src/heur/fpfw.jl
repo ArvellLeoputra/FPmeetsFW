@@ -1,19 +1,19 @@
-# Build the LMO: raw SCIP-LPI (lmoWarmStart) or MOI-based. The LPI one's basis is seeded from SCIP's
-# LP basis if optimal. Rebuilt at the stage-1 -> stage-2 transition too, since manhattan's aux rows are
-# sized by activeGIntIdx; there the old LMO's last lock-free basis is carried over instead.
+# The FPFW heuristic: SCIP calls find_primal_solution, which runs the pump loop.
+
+# Build the LMO, on SCIP's LP interface (lmoWarmStart) or as an MOI model.
+# The LPI LMO starts from SCIP's LP basis if it is optimal. At the switch to stage 2 the LMO is rebuilt,
+# since manhattan's aux rows depend on activeGIntIdx, and the old LMO's last basis without locks is reused.
 function setupLMO!(
     scip::Ptr{SCIP.SCIP_},
     data::FPFWRunData,
     config::FPFWConfig,
     lp::LPInfo,
-    activeGIntIdx::Vector{Int},
-    stage::Int;
+    activeGIntIdx::Vector{Int};
     freeOld::Bool = false
 )
     setupStart = time()
     if config.lmoWarmStart
-        # Fallback basis = most recent basis from a successful lock-free solve (locks would leave
-        # locked vars nonbasic at a tightened bound), so it is the safest one to carry over.
+        # Reuse the last basis from a solve without locks, since locked variables sit at changed bounds
         prevCstat, prevRstat = Cint[], Cint[]
         if freeOld
             prevCstat, prevRstat = data.lmo.fallbackCstat[], data.lmo.fallbackRstat[]
@@ -21,8 +21,7 @@ function setupLMO!(
             SCIP.@SCIP_CALL SCIP.SCIPlpiFree(oldLpiRef)
         end
 
-        data.lmo = buildLPILMO(scip, lp.lpCols, lp.lpRows, lp.colDict, activeGIntIdx, config.norm, stage, lp.ncols, lp.nrows, config.verbose;
-                                primal=config.lmoPrimalSimplex)
+        data.lmo = buildLPILMO(scip, lp.lpCols, lp.lpRows, lp.colDict, activeGIntIdx, config.norm, lp.ncols, lp.nrows, config.verbose)
         scipLpiRef = Ref{Ptr{SCIP.SCIP_LPI}}(C_NULL)
         SCIP.@SCIP_CALL SCIP.SCIPgetLPI(scip, scipLpiRef)
 
@@ -32,7 +31,7 @@ function setupLMO!(
             LPIinitBase(scip, data.lmo, lp.ncols, lp.nrows)
         end
     else
-        data.lmo, data.auxConstraintRefs = SCIPbuildLMO(scip, lp.lpCols, lp.lpRows, lp.colDict, activeGIntIdx, config.norm, lp.ncols, lp.nrows)
+        data.lmo, data.auxConstraintRefs = buildMOILMO(scip, lp.lpCols, lp.lpRows, lp.colDict, activeGIntIdx, config.norm, lp.ncols, lp.nrows)
     end
     data.stats.lmoSetupTime += timeElapsed(setupStart)
 end
@@ -40,7 +39,7 @@ end
 # Check if stage 1 is complete
 #  1. All binaries are integral in xFrac, or
 #  2. Stage 1 hit its iteration cap, or
-#  3. Stage 1 stalled (DEF_STAGE1_NOIMPR_LIMIT iterations with no real closestDist gain)
+#  3. Stage 1 stalled (DEF_STAGE1_NOIMPR_LIMIT iterations without enough closestDist improvement)
 function stage1Complete(
     st::StageState,
     scip::Ptr{SCIP.SCIP_},
@@ -52,9 +51,8 @@ function stage1Complete(
            st.stage1NoImpr > DEF_STAGE1_NOIMPR_LIMIT
 end
 
-# Advance `st` from stage 1 (binaries only) to stage 2 (all integers): widen the active sets,
-# rebuild the LMO and FW functions, reset the per-stage counters and cycle cache, and resume
-# xFrac/prevProj from the closest point stage 1 reached.
+# Switch from stage 1, binaries only, to stage 2, all integers: rebuild the LMO and FW functions,
+# reset the stage counters and the cycle cache, and continue from the closest point of stage 1
 function transitionToStage2!(
     st::StageState,
     scip::Ptr{SCIP.SCIP_},
@@ -73,7 +71,7 @@ function transitionToStage2!(
     st.activeIntIdxSet = Set(lp.intIdx)
     st.avgFlips = min(DEF_AVG_FLIPS, length(lp.intIdx))
 
-    setupLMO!(scip, data, config, lp, st.activeGIntIdx, st.stage; freeOld=true)
+    setupLMO!(scip, data, config, lp, st.activeGIntIdx; freeOld=true)
     f, grad!, dist = buildFWFunctions(config.norm, lp.binIdx, st.activeGIntIdx, st.activeIntIdx, xRound)
 
     empty!(visitedRounded)
@@ -84,7 +82,7 @@ function transitionToStage2!(
     st.consecutiveAsrShakes = 0
     st.transitioned = true
 
-    # LMO was just rebuilt, so locked bounds are already gone — reset tracking to match.
+    # The LMO was just rebuilt and has no locked bounds, so reset the tracking too.
     empty!(st.lockedIdx)
     st.roundStableCount .= 0
 
@@ -108,7 +106,6 @@ function fwProject(
     activeGIntIdx::Vector{Int},
     activeIntIdx::Vector{Int},
     activeSet::Union{Nothing, FrankWolfe.ActiveSet},
-    prevGrad::Vector{Float64},
     ncols::Int32,
     remainingTime::Float64
 )
@@ -126,30 +123,36 @@ function fwProject(
             xStart[ncols + k] = abs(xFrac[i] - xRound[i])
         end
 
-        gradFn = grad!
     else
         # Smooth norms start: xFrac (a feasible start)
         xStart = xFrac
-
-        # check for grad flips in smooth norms (only when verbose >= 2)
-        gradFn = grad!  # default to the original grad! function
-        if config.verbose >= 2
-            prevGrad .= 0.0
-            gradFn = buildGradCheck(grad!, prevGrad, activeIntIdx, xRound)  # wrap grad! to check for flips
-        end
     end
 
     # Build the callback for early termination if FW stagnates
     callback = if config.fwStallMaxIters > 0
-        buildStallCallback(config.fwStallMaxIters, config.fwMinImprovement; debug=config.verbose >= 2)
+        stallDetector(config.fwStallMaxIters, config.fwMinImprovement; debug=config.verbose >= 2)
     else
         nothing
+    end
+
+    trackStats = activeSetStatsEnabled()
+    if trackStats
+        if config.fwVariant == :vanilla
+            if isempty(VANILLA_VERTEX_WEIGHTS)
+                VANILLA_VERTEX_WEIGHTS[vertexKey(xStart)] = 1.0
+            end
+            asStats = ActiveSetStats(0, length(VANILLA_VERTEX_WEIGHTS))
+        else
+            startSize = (config.fwWarmStart && activeSet !== nothing) ? length(activeSet) : 1
+            asStats = ActiveSetStats(0, startSize)
+        end
+        callback = activeSetTracker(callback, config.fwVariant, asStats)
     end
 
     fwResult = runFW(
         config.fwVariant,
         f,
-        gradFn,
+        grad!,
         lmo;
         x0=xStart,
         activeSet=activeSet,
@@ -157,8 +160,7 @@ function fwProject(
         ls=ls,
         remainingTime=remainingTime,
         fwMaxIterations=config.fwMaxIterations,
-        callback=callback,
-        verbose=false
+        callback=callback
     )
 
     xProj = config.norm == :manhattan ? fwResult.x[1:ncols] : fwResult.x
@@ -166,6 +168,13 @@ function fwProject(
 
     fwIters = isempty(fwResult.traj_data) ? 0 : fwResult.traj_data[end][1]
     fwGap = isempty(fwResult.traj_data) ? NaN : fwResult.traj_data[end][4]
+
+    if trackStats
+        weights = config.fwVariant == :vanilla ? collect(values(VANILLA_VERTEX_WEIGHTS)) : fwResult.active_set.weights
+        nAtoms = count(>(MIN_VERTEX_WEIGHT), weights)
+        nMajor = count(>(1e-3), weights)
+        println("[asdiag] size=$nAtoms major=$nMajor removed=$(asStats.removed) fwIters=$fwIters")
+    end
 
     # Update the active set for warm-starting the next FW iteration (if enabled)
     if config.fwWarmStart && config.fwVariant !== :vanilla
@@ -177,13 +186,34 @@ function fwProject(
     return xProj, projObj, fwIters, fwGap, newActiveSet
 end
 
-# Main FPFW Heuristic Implementation
+# Reset the stagnation tracking after an escape from a stuck rounding
+function resetStagnation!(st::StageState)
+    st.stagnationCount = 0
+    st.bestProjObj = Inf
+end
+
+# Reset all escape counters after a restart
+function resetAfterRestart!(st::StageState)
+    st.consecutivePerturbs = 0
+    st.consecutiveAsrShakes = 0
+    resetStagnation!(st)
+end
+
+# Count a perturbation and remember the iteration of the first one
+function recordPerturb!(stats::FPFWStats)
+    stats.perturbCount += 1
+    if stats.firstPerturbation == 0
+        stats.firstPerturbation = stats.pumpIterations
+    end
+end
+
+# Called by SCIP during the root LP loop, runs the pump once per solve
 function SCIP.find_primal_solution(
     scip::Ptr{SCIP.SCIP_},
     heur::FPFWHeuristic,
     heurtiming::SCIP.SCIP_HEURTIMING,
     nodeinfeasible::Bool,
-    heur_ptr::Ptr{SCIP.SCIP_HEUR},
+    heurPtr::Ptr{SCIP.SCIP_HEUR},
 )::Tuple{SCIP.SCIP_RETCODE, SCIP.SCIP_RESULT}
     config = heur.config
     data = heur.data
@@ -194,7 +224,7 @@ function SCIP.find_primal_solution(
         return (SCIP.SCIP_OKAY, SCIP.SCIP_DIDNOTRUN)
     end
 
-    # DURINGLPLOOP can fire mid-LP-solve; only proceed once the LP is actually optimal
+    # DURINGLPLOOP can also call the heuristic during an LP solve, so wait until the LP is optimal
     if SCIP.SCIPgetLPSolstat(scip) != SCIP.SCIP_LPSOLSTAT_OPTIMAL
         return (SCIP.SCIP_OKAY, SCIP.SCIP_DIDNOTRUN)
     end
@@ -205,6 +235,9 @@ function SCIP.find_primal_solution(
     data.gIntFlipBudgetCap = max(length(gIntIdx) ÷ 10, DEF_MIN_GINT_FLIP_CAP)
 
     data.called += 1
+    if activeSetStatsEnabled()
+        empty!(VANILLA_VERTEX_WEIGHTS)
+    end
 
     if config.scipTimeLimit > 0
         SCIP.@SCIP_CALL SCIP.SCIPsetRealParam(scip, "limits/time", SCIP.SCIPgetSolvingTime(scip) + config.timeLimit)
@@ -218,13 +251,13 @@ function SCIP.find_primal_solution(
 
     # Log initial LP solve info
     if config.verbose >= 1
-        initObj = origObjective(scip, lpCols, initSol, ncols)
+        initObj = origObjective(scip, lp.objCoeffs, initSol)
         printInitialSolveInfo(scip, initObj, intIdx)
     end
 
     # Log initial basis info
     if config.verbose >= 2
-        cstat, rstat = LPIgetBase(scip, ncols, nrows)
+        cstat, rstat = LPIgetSCIPBase(scip, ncols, nrows)
         printInitialBasisInfo(cstat, rstat)
     end
 
@@ -240,7 +273,7 @@ function SCIP.find_primal_solution(
     end
 
     # Build LMO from current LP
-    setupLMO!(scip, data, config, lp, st.activeGIntIdx, st.stage)
+    setupLMO!(scip, data, config, lp, st.activeGIntIdx)
 
     # Solution vectors
     xFrac = copy(initSol)              # LP-feasible solution
@@ -251,7 +284,6 @@ function SCIP.find_primal_solution(
 
     # FW setup
     activeSet = nothing
-    prevGrad = zeros(Float64, ncols)  # for detecting gradient flips in smooth norms (only used at verbose >= 2)
     f, grad!, dist = buildFWFunctions(config.norm, binIdx, st.activeGIntIdx, st.activeIntIdx, xRound)
 
     # Objective feasibility pump: initial weight, disabled when there's no objective
@@ -259,9 +291,6 @@ function SCIP.find_primal_solution(
 
     # Cycle detection cache (only used with unitary step size)
     visitedRounded = Set{UInt}()
-
-    # TODO: store the best solution found across iterations, not just the first one
-    # foundSolution = nothing
 
     pumpDisplay = config.verbose == 1 ? setupPumpDisplay(config) : nothing
 
@@ -309,13 +338,15 @@ function SCIP.find_primal_solution(
         if config.randFeasCheck && stats.pumpIterations > 1 && timeElapsed(heurStartTime) <= heurTimeLimit
             rrStartTime = time()
             stats.rfcCalls += 1
-            found, probed = randFeasCheck!(scip, heur_ptr, lp, xFrac, xProbe)
+            found, probed = randFeasCheck!(scip, heurPtr, lp, xFrac, xProbe)
             stats.rrTime += timeElapsed(rrStartTime)
-            probed && (stats.rfcProbeCalls += 1)
+            if probed
+                stats.rfcProbeCalls += 1
+            end
 
             if found
                 result = recordSolutionFound!(stats, SOLUTION_RFC, scip, heurStartTime)
-                origObj = origObjective(scip, lpCols, xProbe, ncols)
+                origObj = origObjective(scip, lp.objCoeffs, xProbe)
                 step = dist(xProbe, prevProj)
 
                 logDirectAccept(config, pumpDisplay, stats, st.stage, alpha, origObj, step, heurStartTime, flips, perturbed, restarted, shaken, "randFeasCheck", "RandFeasCheck")
@@ -354,30 +385,26 @@ function SCIP.find_primal_solution(
         if config.fwStepSize == :unitary && config.exactCycleCheck
             h = hashRounded(xRound, st.activeIntIdx)
 
-            # stucked: the rounded solution is identical to the previous iteration's
-            # cycled: the rounded solution has been seen before (but not in the previous iteration)
-            stucked = h == st.prevHash
-            cycled = !stucked && h in visitedRounded
+            # stuck: the rounding is the same as in the previous iteration
+            # cycled: the rounding was seen earlier in this stage, but not in the previous iteration
+            stuck = h == st.prevHash
+            cycled = !stuck && h in visitedRounded
             stagnated = config.pumpStagnation && st.stagnationCount >= DEF_MAX_STAGNATION
 
-            if stucked || cycled || stagnated
-                # Restart (rather than perturb) on a genuine longer cycle or if the perturbation limit has been reached
+            if stuck || cycled || stagnated
+                # Restart instead of perturbing on a longer cycle or when the perturbation limit is reached
                 doRestart = cycled || st.consecutivePerturbs >= DEF_MAX_PERTURBS
 
                 if !doRestart
                     flips, nWalksat = perturb(scip, xRound, xFrac, lp, st, config)
                     perturbed = flips > 0
                     if perturbed
-                        stats.perturbCount += 1
-                        if stats.firstPerturbation == 0
-                            stats.firstPerturbation = stats.pumpIterations
-                        end
+                        recordPerturb!(stats)
                         if nWalksat > 0
                             stats.walksatCount += 1
                         end
                         st.consecutivePerturbs += 1
-                        st.stagnationCount = 0
-                        st.bestProjObj = Inf
+                        resetStagnation!(st)
                         h = hashRounded(xRound, st.activeIntIdx)  # rehash after perturbation
                         # check if the perturbation produced an already-seen rounded solution
                         if h in visitedRounded
@@ -404,10 +431,7 @@ function SCIP.find_primal_solution(
                     end
 
                     if restarted
-                        st.consecutivePerturbs = 0
-                        st.consecutiveAsrShakes = 0
-                        st.stagnationCount = 0
-                        st.bestProjObj = Inf
+                        resetAfterRestart!(st)
                     end
                 end
             end
@@ -424,20 +448,19 @@ function SCIP.find_primal_solution(
             # Non-unitary FW (or exactCycleCheck=false) converges gradually, so exact-hash cycle detection would over-trigger
             # Use objective stagnation instead (no improvement for DEF_MAX_STAGNATION iterations)
             if st.stagnationCount >= DEF_MAX_STAGNATION
-                # Active-set shake: an informed escape tried before a blind perturb; needs >= 2 atoms,
-                # otherwise the sampled atom is xFrac itself and the shake would be a no-op
+                # Active-set shake: round a vertex of the active set before trying a perturbation.
+                # Needs at least 2 vertices, otherwise the vertex is xFrac itself and nothing changes.
                 if st.consecutiveAsrShakes < config.fwAsrShakes && activeSet !== nothing &&
                    length(activeSet.atoms) >= 2
                     st.consecutiveAsrShakes += 1
                     roundSolution!(xRound, sampleActiveSetAtom(activeSet), st.activeIntIdx, config.randRound)
                     stats.asrShakeCount += 1
                     shaken = true
-                    st.stagnationCount = 0
-                    st.bestProjObj = Inf
+                    resetStagnation!(st)
                     if config.verbose >= 2
                         println("  [asrShake] $(st.consecutiveAsrShakes)/$(config.fwAsrShakes) from $(length(activeSet.atoms)) atoms")
                     end
-                # consecutivePerturbs: perturbs since the last restart (or stage start)
+                # consecutivePerturbs counts perturbations since the last restart or stage start
                 elseif st.consecutivePerturbs < DEF_MAX_PERTURBS
                     st.consecutivePerturbs += 1
                     flips, nWalksat = perturb(scip, xRound, xFrac, lp, st, config)
@@ -446,13 +469,9 @@ function SCIP.find_primal_solution(
                     end
                     perturbed = flips > 0
                     if perturbed
-                        stats.perturbCount += 1
-                        if stats.firstPerturbation == 0
-                            stats.firstPerturbation = stats.pumpIterations
-                        end
-                        # Reset counters; a real perturb re-arms the active-set shakes
-                        st.stagnationCount = 0
-                        st.bestProjObj = Inf
+                        recordPerturb!(stats)
+                        # A perturbation allows new active-set shakes
+                        resetStagnation!(st)
                         st.consecutiveAsrShakes = 0
                     end
 
@@ -461,11 +480,7 @@ function SCIP.find_primal_solution(
                     restarted = flips > 0
                     if restarted
                         stats.restartCount += 1
-                        # Reset counters
-                        st.consecutivePerturbs = 0
-                        st.consecutiveAsrShakes = 0
-                        st.stagnationCount = 0
-                        st.bestProjObj = Inf
+                        resetAfterRestart!(st)
                     end
                 end
             end
@@ -482,21 +497,21 @@ function SCIP.find_primal_solution(
             end
         end
 
-        if perturbed && config.verbose >= 4
-            println("  xRound = $(xRound[st.activeIntIdx])  (after perturb)")
+        if perturbed && config.verbose >= 3
+            println("  xRound after perturb: $(xRound[st.activeIntIdx])")
         end
 
-        if restarted && config.verbose >= 4
-            println("  xRound = $(xRound[st.activeIntIdx])  (after restart)")
+        if restarted && config.verbose >= 3
+            println("  xRound after restart: $(xRound[st.activeIntIdx])")
         end
 
         # Try to submit the rounded solution to SCIP.
         # Avoid submitting a rounding that was already submitted (and rejected) earlier this stage.
         if !repeatRound
             stats.roundSubmits += 1
-            if submitSolution(scip, heur_ptr, lpCols, xRound, ncols)
+            if submitSolution(scip, heurPtr, lpCols, xRound, ncols)
                 result = recordSolutionFound!(stats, SOLUTION_ROUND, scip, heurStartTime)
-                origObj = origObjective(scip, lpCols, xRound, ncols)
+                origObj = origObjective(scip, lp.objCoeffs, xRound)
                 step = dist(xRound, prevProj)
 
                 logDirectAccept(config, pumpDisplay, stats, st.stage, alpha, origObj, step, heurStartTime, flips, perturbed, restarted, shaken, "feasRound", "FeasRound")
@@ -505,8 +520,9 @@ function SCIP.find_primal_solution(
             end
         end
 
-        # Skip diveSolve in stage 1 (only binaries are active, so diveSolve can't produce a complete MIP solution)
-        # Skip it without continuous columns: fixing all integers leaves nothing to solve, so it would only repeat the rejected submit
+        # Dive only in stage 2, since in stage 1 the general integers are not rounded yet.
+        # Skip it without continuous columns: fixing all integers leaves nothing to solve,
+        # so it would only repeat the rejected submit.
         if config.useDive && st.stage == 2 && length(intIdx) < ncols && timeElapsed(heurStartTime) <= heurTimeLimit
             if config.verbose >= 2
                 printstyled("  [diveSolve] fixing integers to the current rounding and diving to solve for continuous values...\n", color=:yellow)
@@ -517,9 +533,9 @@ function SCIP.find_primal_solution(
                                       heurTimeLimit - timeElapsed(heurStartTime))
             stats.diveTime += timeElapsed(diveStartTime)
             if feasible
-                if submitSolution(scip, heur_ptr, lpCols, sol, ncols)
+                if submitSolution(scip, heurPtr, lpCols, sol, ncols)
                     result = recordSolutionFound!(stats, SOLUTION_DIVE, scip, heurStartTime)
-                    origObj = origObjective(scip, lpCols, sol, ncols)
+                    origObj = origObjective(scip, lp.objCoeffs, sol)
                     step = dist(sol, prevProj)
 
                     logDirectAccept(config, pumpDisplay, stats, st.stage, alpha, origObj, step, heurStartTime, flips, perturbed, restarted, shaken, "diveSolve", "DiveSolve")
@@ -541,7 +557,7 @@ function SCIP.find_primal_solution(
             stats.exitReason = TIME_LIMIT
             break
         end
-        
+
         # Optionally drop the active set after a perturbation or restart (not a shake), so this FW call
         # starts from xFrac alone instead of vertices that fit the target before the escape
         if config.fwResetOnEscape && (perturbed || restarted)
@@ -563,7 +579,7 @@ function SCIP.find_primal_solution(
             try
                 xProj, projObj, fwIters, fwGap, activeSet = fwProject(
                     config, fOFP, gradOFP!, dist, data.lmo, xFrac, xRound, st.activeGIntIdx, st.activeIntIdx,
-                    activeSet, prevGrad, ncols, remainingTime
+                    activeSet, ncols, remainingTime
                 )
                 # Solve just succeeded with nothing locked: save this basis as the retry fallback.
                 if isLPI && isempty(st.lockedIdx)
@@ -577,7 +593,7 @@ function SCIP.find_primal_solution(
                     deadlineExceeded = true
                     break
                 elseif e isa LMOSolverError
-                    # Solver error: give up cleanly instead of crashing
+                    # Solver error: end the heuristic with INFEASIBLE_FW
                     solverError = true
                     break
                 elseif e isa LMOPrimalInfeasible && attempt == 1 && isLPI
@@ -597,17 +613,10 @@ function SCIP.find_primal_solution(
             end
         end
 
-        if deadlineExceeded
+        if deadlineExceeded || solverError
             stats.fwTime += timeElapsed(fwStartTime)
             stats.lmoSimplexIters += isLPI ? data.lmo.simplexIters[] - simplexItersBefore : 0
-            stats.exitReason = TIME_LIMIT
-            break
-        end
-
-        if solverError
-            stats.fwTime += timeElapsed(fwStartTime)
-            stats.lmoSimplexIters += isLPI ? data.lmo.simplexIters[] - simplexItersBefore : 0
-            stats.exitReason = INFEASIBLE_FW
+            stats.exitReason = deadlineExceeded ? TIME_LIMIT : INFEASIBLE_FW
             break
         end
 
@@ -620,18 +629,18 @@ function SCIP.find_primal_solution(
             stats.fwGapSamples += 1
         end
 
-        if config.verbose >= 4
-            println("   xProj = $(xProj[st.activeIntIdx])")
+        if config.verbose >= 3
+            println("  xProj: $(xProj[st.activeIntIdx])")
         end
 
         # Compute metrics for logging
-        origObj = origObjective(scip, lpCols, xProj, ncols)
+        origObj = origObjective(scip, lp.objCoeffs, xProj)
         nFrac = countFracVars(scip, st.activeIntIdx, xProj)
         step = dist(xProj, prevProj)
         iterTime = timeElapsed(iterStartTime)
 
         # Safety check: FW must always return a feasible point (LP polytope is preserved)
-        if !isSolutionLPFeasible(scip, lpRows, lpCols, xProj, colDict)
+        if !isSolutionLPFeasible(scip, lpCols, lpRows, xProj, colDict)
             stats.exitReason = INFEASIBLE_FW
             logIteration(config, pumpDisplay, stats, st.stage, alpha, origObj, projObj, step, nFrac, fwIters, fwGap,
                 iterTime, heurStartTime, flips, perturbed, restarted, shaken, "infeasibleFW", "infeasibleFW")
@@ -666,7 +675,7 @@ function SCIP.find_primal_solution(
 
         # Step 3: Check feasibility and integrality
         if isSolutionIntegral(scip, xProj, intIdx)
-            if submitSolution(scip, heur_ptr, lpCols, xProj, ncols)
+            if submitSolution(scip, heurPtr, lpCols, xProj, ncols)
                 result = recordSolutionFound!(stats, SOLUTION_FWPROJ, scip, heurStartTime)
                 logIteration(config, pumpDisplay, stats, st.stage, alpha, origObj, projObj, step, nFrac, fwIters, fwGap,
                     iterTime, heurStartTime, flips, perturbed, restarted, shaken, "feasFWProj", "accepted")

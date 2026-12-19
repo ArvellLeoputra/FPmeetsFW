@@ -1,7 +1,7 @@
 # MOI-based LMO (lmoWarmStart = false): a fresh SCIP model built from SCIP's LP, no warm start
-# TODO: Build LMO independently of SCIP LP
-# TODO: Multi heuristic calls
-function SCIPbuildLMO(
+
+# Build the LMO as a new SCIP model from the current LP, with aux rows for manhattan
+function buildMOILMO(
     scip::Ptr{SCIP.SCIP_},
     lpCols::Vector{Ptr{SCIP.SCIP_COL}},
     lpRows::Vector{Ptr{SCIP.SCIP_ROW}},
@@ -28,6 +28,7 @@ function SCIPbuildLMO(
         if lb > -inf
             MOI.add_constraint(optModel, x[j], MOI.GreaterThan(lb))
         end
+
         if ub < inf
             MOI.add_constraint(optModel, x[j], MOI.LessThan(ub))
         end
@@ -93,21 +94,29 @@ function MOIupdateRounding!(
     end
 end
 
-# One LP solve, bounded by the deadline. Throws the same exceptions as the LPI oracle.
+# One LP solve, bounded by the deadline. Throws the same exceptions as the LPI LMO.
 function FrankWolfe.compute_extreme_point(lmo::MOILMO, direction::AbstractVector; kwargs...)
     timeLeft = lmo.deadline[] - time()
-    timeLeft <= 0 && throw(LMODeadlineExceeded())
+    if timeLeft <= 0
+        throw(LMODeadlineExceeded())
+    end
     MOI.set(lmo.inner.o, MOI.TimeLimitSec(), timeLeft)
 
     v = try
         FrankWolfe.compute_extreme_point(lmo.inner, direction; kwargs...)
     catch e
-        e isa InterruptException && rethrow()
-        nothing  # no solution to read, the status below says why
+        if e isa InterruptException
+            rethrow()
+        end
+        nothing  # the status check below throws the matching error
     end
 
     status = MOI.get(lmo.inner.o, MOI.TerminationStatus())
-    status == MOI.TIME_LIMIT && throw(LMODeadlineExceeded())
-    (v === nothing || status ∉ (MOI.OPTIMAL, MOI.ALMOST_OPTIMAL, MOI.SLOW_PROGRESS)) && throw(LMOSolverError())
+    if status == MOI.TIME_LIMIT
+        throw(LMODeadlineExceeded())
+    end
+    if v === nothing || status ∉ (MOI.OPTIMAL, MOI.ALMOST_OPTIMAL, MOI.SLOW_PROGRESS)
+        throw(LMOSolverError())
+    end
     return v
 end

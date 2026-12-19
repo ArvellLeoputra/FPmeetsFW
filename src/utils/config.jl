@@ -1,3 +1,5 @@
+# Reading the settings from the .cfg file and the command line, and checking them.
+
 # Valid options for FPFWConfig fields
 const VALID_NORMS = (:euclidean, :manhattan)
 const VALID_FW_VARIANTS = (:vanilla, :away, :blended_pairwise, :blended)
@@ -6,7 +8,7 @@ const VALID_FW_STEP_SIZES = (:agnostic, :backtracking, :secant, :adaptive, :unit
 # Read a .cfg file into key => value pairs
 function parseCfgFile(path::String)
     if !isfile(path)
-        error("Configuration file 'fpfw.cfg' not found: $path")
+        error("Configuration file not found: $path")
     end
 
     params = Dict{String, String}()
@@ -76,14 +78,12 @@ function buildFPFWConfig(params::Dict{String, String})
     useDive = parse(Bool, params["useDive"])
     exactCycleCheck = parse(Bool, get(params, "exactCycleCheck", "true"))
     pumpStagnation = parse(Bool, get(params, "pumpStagnation", "true"))
-    lmoSimplex = get(params, "lmoSimplex", "dual")
-    lmoSimplex in ("dual", "primal") || error("lmoSimplex must be dual or primal, got $lmoSimplex")
     presolve = parse(Bool, params["presolve"])
     seed = parse(Int, params["seed"])
     verbose = parse(Int, params["verbose"])
 
-    if verbose < 0 || verbose > 4
-        error("Invalid verbose: $verbose. Must be 0, 1, 2, 3, or 4")
+    if verbose < 0 || verbose > 3
+        error("Invalid verbose: $verbose. Must be 0, 1, 2 or 3")
     end
 
     if norm ∉ VALID_NORMS
@@ -100,7 +100,7 @@ function buildFPFWConfig(params::Dict{String, String})
 
     # Avoid manhattan norm with step sizes that require a smooth objective
     if norm == :manhattan && fwStepSize ∈ (:adaptive, :secant, :backtracking)
-        error("manhattan norm requires a smooth objective — use agnostic, unitary, or fixed instead")
+        error("manhattan norm requires a smooth objective, use agnostic, unitary, or fixed instead")
     end
 
     if fwStepSize == :fixed && (fixedStepSize <= 0.0 || fixedStepSize > 1.0)
@@ -109,10 +109,10 @@ function buildFPFWConfig(params::Dict{String, String})
 
     # Avoid warm-starting the active set for manhattan norm
     if norm == :manhattan && fwWarmStart
-        error("manhattan norm does not support fwWarmStart — set fwWarmStart=false")
+        error("manhattan norm does not support fwWarmStart, set fwWarmStart=false")
     end
 
-    if fwMaxIterations < 0
+    if fwMaxIterations < 1
         error("Invalid fwMaxIterations: $fwMaxIterations. Must be a positive integer")
     end
 
@@ -129,15 +129,15 @@ function buildFPFWConfig(params::Dict{String, String})
     end
 
     if fwLockThreshold > 0 && !lmoWarmStart
-        error("fwLockThreshold requires lmoWarmStart=true — bound-locking needs the raw SCIP-LPI LMO")
+        error("fwLockThreshold requires lmoWarmStart=true, since bound-locking needs the raw SCIP-LPI LMO")
     end
 
     if fwLockThreshold > 0 && norm == :manhattan
-        error("manhattan norm does not support fwLockThreshold — bound-locking is euclidean-only")
+        error("manhattan norm does not support fwLockThreshold, since bound-locking is euclidean-only")
     end
 
     if fwActiveSetRound && (!fwWarmStart || fwVariant == :vanilla)
-        error("fwActiveSetRound requires fwWarmStart=true and fwVariant != :vanilla — vanilla has no active set")
+        error("fwActiveSetRound requires fwWarmStart=true and fwVariant != :vanilla, since vanilla has no active set")
     end
 
     if fwActiveSetRoundStagnation < 0
@@ -157,15 +157,15 @@ function buildFPFWConfig(params::Dict{String, String})
     end
 
     if !pumpStagnation && !(fwStepSize == :unitary && exactCycleCheck)
-        error("pumpStagnation=false requires fwStepSize=unitary and exactCycleCheck=true — otherwise the pump never perturbs")
+        error("pumpStagnation=false requires fwStepSize=unitary and exactCycleCheck=true, otherwise the pump never perturbs")
     end
 
     if fwResetOnEscape && (!fwWarmStart || fwVariant == :vanilla)
-        error("fwResetOnEscape requires fwWarmStart=true and fwVariant != :vanilla — there is no active set to reset")
+        error("fwResetOnEscape requires fwWarmStart=true and fwVariant != :vanilla, since vanilla has no active set to reset")
     end
 
     if fwAsrShakes > 0 && fwActiveSetRound
-        error("fwAsrShakes and fwActiveSetRound are alternative uses of the active set; enable at most one")
+        error("fwAsrShakes and fwActiveSetRound are alternative uses of the active set, enable at most one")
     end
 
     if fwActiveSetRoundMaxStagnation > 0 && fwActiveSetRoundMaxStagnation <= fwActiveSetRoundStagnation
@@ -188,46 +188,45 @@ function buildFPFWConfig(params::Dict{String, String})
         error("Invalid alphaFactor: $alphaFactor. Must be in (0, 1)")
     end
 
-    return FPFWConfig(
-        runName = runName,
-        norm = norm,
-        fwVariant = fwVariant,
-        fwMaxIterations = fwMaxIterations,
-        fwStepSize = fwStepSize,
-        fixedStepSize = fixedStepSize,
-        fwStallMaxIters = fwStallMaxIters,
-        fwMinImprovement = fwMinImprovement,
-        fwLockThreshold = fwLockThreshold,
-        fwLockMaxFrac = fwLockMaxFrac,
-        fwLockCap = fwLockCap,
-        timeLimit = timeLimit,
-        scipTimeLimit = scipTimeLimit,
-        alpha = alpha,
-        alphaFactor = alphaFactor,
-        randRound = randRound,
-        randFeasCheck = randFeasCheck,
-        walksatPerturb = walksatPerturb,
-        fwWarmStart = fwWarmStart,
-        fwActiveSetRound = fwActiveSetRound,
-        fwActiveSetRoundStagnation = fwActiveSetRoundStagnation,
-        fwActiveSetRoundMaxStagnation = fwActiveSetRoundMaxStagnation,
-        fwAsrShakes = fwAsrShakes,
-        fwResetOnEscape = fwResetOnEscape,
-        lmoWarmStart = lmoWarmStart,
-        useDive = useDive,
-        exactCycleCheck = exactCycleCheck,
-        pumpStagnation = pumpStagnation,
-        lmoPrimalSimplex = lmoSimplex == "primal",
-        presolve = presolve,
-        seed = seed,
-        verbose = verbose,
+    return FPFWConfig(;
+        runName,
+        norm,
+        fwVariant,
+        fwMaxIterations,
+        fwStepSize,
+        fixedStepSize,
+        fwStallMaxIters,
+        fwMinImprovement,
+        fwLockThreshold,
+        fwLockMaxFrac,
+        fwLockCap,
+        timeLimit,
+        scipTimeLimit,
+        alpha,
+        alphaFactor,
+        randRound,
+        randFeasCheck,
+        walksatPerturb,
+        fwWarmStart,
+        fwActiveSetRound,
+        fwActiveSetRoundStagnation,
+        fwActiveSetRoundMaxStagnation,
+        fwAsrShakes,
+        fwResetOnEscape,
+        lmoWarmStart,
+        useDive,
+        exactCycleCheck,
+        pumpStagnation,
+        presolve,
+        seed,
+        verbose
     )
 end
 
 # Read the CLI args: MPS file, optional .cfg (default settings/fpfw.cfg), then key=value overrides
 function loadConfig(args::Vector{String})
     if length(args) < 1
-        error("Usage: julia main.jl <mps_file> [key=value ...]")
+        error("Usage: julia main.jl <mps_file> [config.cfg] [key=value ...]")
     end
 
     # Load MPS file
@@ -242,9 +241,9 @@ function loadConfig(args::Vector{String})
 
     if length(args) >= 2 && !contains(args[2], "=")
         cfgArg = args[2]
-        if isfile(cfgArg)  # absolute path
+        if isfile(cfgArg)  # path as given
             cfgPath = cfgArg
-        elseif isfile(joinpath(settingsDir, cfgArg))  # relative path
+        elseif isfile(joinpath(settingsDir, cfgArg))  # path relative to settings/
             cfgPath = joinpath(settingsDir, cfgArg)
         else
             error("Configuration file not found: $cfgArg")

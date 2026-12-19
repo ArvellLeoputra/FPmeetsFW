@@ -1,11 +1,14 @@
+# Run statistics: gap and primal integral, the printed summary, and results.json.
+
+# Seconds since start
 function timeElapsed(start::Float64)
     return time() - start
 end
 
-# Instance name (no directory, no .mps/.mps.gz suffix) from an instance file path.
+# Instance name from an instance file path, without directory and file extension
 function instanceName(fileName::String)
     base = basename(fileName)
-    for suf in (".mps.gz", ".mps")
+    for suf in (".mps.gz", ".mps", ".lp.gz", ".lp")
         if endswith(base, suf)
             return base[1:end-length(suf)]
         end
@@ -13,27 +16,34 @@ function instanceName(fileName::String)
     return base
 end
 
-# instance name -> known optimal/best-known objective, from SOLU_FILE's "=opt="/"=best=" lines.
+# Optimal or best known objective of the instance, from the "=opt=" and "=best=" lines of SOLU_FILE
 function loadKnownOptimal(fileName::String)
     name = instanceName(fileName)
-    isfile(SOLU_FILE) || return NaN
+    if !isfile(SOLU_FILE)
+        return NaN
+    end
     for line in eachline(SOLU_FILE)
         parts = split(line)
-        length(parts) >= 3 || continue
+        if length(parts) < 3
+            continue
+        end
         status = strip(parts[1], '=')
-        (status == "opt" || status == "best") || continue
-        if parts[2] == name
+        if (status == "opt" || status == "best") && parts[2] == name
             return parse(Float64, parts[3])
         end
     end
     return NaN
 end
 
-# Primal gap vs a known optimal/best-known reference:
-#   0 if both are 0; |x*-x~|/|x*| if same-sign and nonzero; Inf otherwise (incl. not found).
+# Primal gap to the optimal or best known objective: 0 if both are 0, |best - found| / |best| if both have
+# the same sign, Inf otherwise or without a solution, NaN if no reference value is known
 function computeGap(knownOptimal::Float64, primalBound::Float64, solutionFound::Bool)
-    isnan(knownOptimal) && return NaN  # no reference available for this instance
-    !solutionFound && return Inf
+    if isnan(knownOptimal)  # no reference available for this instance
+        return NaN
+    end
+    if !solutionFound
+        return Inf
+    end
     if knownOptimal == 0.0 && primalBound == 0.0
         return 0.0
     elseif knownOptimal * primalBound > 0
@@ -43,6 +53,7 @@ function computeGap(knownOptimal::Float64, primalBound::Float64, solutionFound::
     end
 end
 
+# Area under the primal gap over time, with gap 1 until the first solution
 function computePrimalIntegral(events::Vector{Tuple{Float64, Float64}}, totalTime::Float64)
     area = 0.0
     prevTime = 0.0
@@ -58,44 +69,39 @@ function computePrimalIntegral(events::Vector{Tuple{Float64, Float64}}, totalTim
     return area
 end
 
+# Fill in the final statistics. If the heuristic never ran, the result comes from SCIP alone.
 function buildStats(scip::SCIP.SCIPData, heur::FPFWHeuristic, totalTime::Float64, fileName::String)
     stats = heur.data.stats
-    if heur.data.called > 0
-        stats.totalTime = totalTime
-        stats.primalIntegral = computePrimalIntegral(stats.primalEvents, totalTime)
-        stats.knownOptimal = loadKnownOptimal(fileName)
-        stats.gap = computeGap(stats.knownOptimal, stats.primalBound, stats.solutionFound)
-        return stats
-    end
-
-    stats.primalBound = Float64(SCIP.SCIPgetPrimalbound(scip))
-
     stats.totalTime = totalTime
-    stats.rootTime = totalTime
-    stats.solutionFound = SCIP.SCIPgetNSols(scip) > 0
 
-    status = SCIP.SCIPgetStatus(scip)
-    if status == SCIP.SCIP_STATUS_OPTIMAL
-        stats.exitReason = SCIP_OPTIMAL
-    elseif status == SCIP.SCIP_STATUS_INFEASIBLE
-        stats.exitReason = SCIP_INFEASIBLE
-    elseif status == SCIP.SCIP_STATUS_UNBOUNDED
-        stats.exitReason = SCIP_UNBOUNDED
-    elseif status == SCIP.SCIP_STATUS_TIMELIMIT
-        stats.exitReason = SCIP_TIME_LIMIT
-    elseif status == SCIP.SCIP_STATUS_NODELIMIT
-        stats.exitReason = SCIP_NODE_LIMIT
-    else
-        stats.exitReason = SCIP_UNKNOWN
+    if heur.data.called == 0
+        stats.primalBound = Float64(SCIP.SCIPgetPrimalbound(scip))
+        stats.rootTime = totalTime
+        stats.solutionFound = SCIP.SCIPgetNSols(scip) > 0
+
+        status = SCIP.SCIPgetStatus(scip)
+        if status == SCIP.SCIP_STATUS_OPTIMAL
+            stats.exitReason = SCIP_OPTIMAL
+        elseif status == SCIP.SCIP_STATUS_INFEASIBLE
+            stats.exitReason = SCIP_INFEASIBLE
+        elseif status == SCIP.SCIP_STATUS_UNBOUNDED
+            stats.exitReason = SCIP_UNBOUNDED
+        elseif status == SCIP.SCIP_STATUS_TIMELIMIT
+            stats.exitReason = SCIP_TIME_LIMIT
+        elseif status == SCIP.SCIP_STATUS_NODELIMIT
+            stats.exitReason = SCIP_NODE_LIMIT
+        else
+            stats.exitReason = SCIP_UNKNOWN
+        end
     end
 
     stats.primalIntegral = computePrimalIntegral(stats.primalEvents, totalTime)
     stats.knownOptimal = loadKnownOptimal(fileName)
     stats.gap = computeGap(stats.knownOptimal, stats.primalBound, stats.solutionFound)
-
     return stats
 end
 
+# Record a found solution and its gap at the current time
 function recordSolutionFound!(stats, exitReason, scip, heurStartTime)
     stats.solutionFound = true
     stats.exitReason = exitReason
@@ -103,6 +109,7 @@ function recordSolutionFound!(stats, exitReason, scip, heurStartTime)
     return SCIP.SCIP_FOUNDSOL
 end
 
+# Print the instance and SCIP version at the start of a run
 function printRunInfo(scip::SCIP.SCIPData, config::FPFWConfig)
     name = unsafe_string(SCIP.SCIPgetProbName(scip))
     scipVersion = "$(SCIP.SCIPmajorVersion()).$(SCIP.SCIPminorVersion()).$(SCIP.SCIPtechVersion())"
@@ -122,6 +129,7 @@ function printRunInfo(scip::SCIP.SCIPData, config::FPFWConfig)
     println("readTime = $(round(SCIP.SCIPgetReadingTime(scip); digits=4))s")
 end
 
+# Print the FPFW settings of the run
 function printConfigs(config::FPFWConfig)
     printstyled("[FPFW configs]\n", color=:cyan)
     println("norm = $(config.norm)")
@@ -157,12 +165,12 @@ function printConfigs(config::FPFWConfig)
     println("useDive = $(config.useDive ? "enabled" : "disabled")")
     println("exactCycleCheck = $(config.exactCycleCheck ? "enabled" : "disabled")")
     println("pumpStagnation = $(config.pumpStagnation ? "enabled" : "disabled")")
-    println("lmoSimplex = $(config.lmoPrimalSimplex ? "primal" : "dual")")
     println("presolve = $(config.presolve ? "enabled" : "disabled")")
     println("seed = $(config.seed)")
     println("verbose = $(config.verbose)")
 end
 
+# Print the result and pump statistics at the end of a run
 function printResults(stats::FPFWStats)
     exitMsg = if stats.exitReason == TIME_LIMIT
         "time limit reached"
@@ -232,6 +240,7 @@ function printResults(stats::FPFWStats)
     end
 end
 
+# Write the run statistics to resultsDir/results.json
 function writeResults(stats::FPFWStats, config::FPFWConfig, fileName::String, resultsDir::String)
     mkpath(resultsDir)
 
@@ -240,9 +249,6 @@ function writeResults(stats::FPFWStats, config::FPFWConfig, fileName::String, re
         "runName" => config.runName,
         "primalBound" => stats.primalBound,
         "knownOptimal" => isnan(stats.knownOptimal) ? nothing : stats.knownOptimal,
-        # gap vs knownOptimal (Definition 1.2, Mexi 2021), not SCIP's own dual bound.
-        # "Inf" = no solution found (or the formula's own sign-mismatch case);
-        # "NaN" = no known-optimal reference available for this instance.
         "gap" => isnan(stats.gap) ? "NaN" : (isinf(stats.gap) ? "Inf" : stats.gap),
         "primalIntegral" => stats.primalIntegral,
         "solutionFound" => stats.solutionFound,

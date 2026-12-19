@@ -1,122 +1,138 @@
 # FPmeetsFW
 
-A primal heuristic for Mixed-Integer Programming (MIP) that combines the Feasibility Pump algorithm with Frank-Wolfe projection.
+A feasibility pump for mixed-integer programs in which the projection step is solved with the Frank-Wolfe algorithm. It runs inside SCIP as a primal heuristic at the root node. The code belongs to the bachelor thesis "A Frank-Wolfe based feasibility pump for mixed-integer programming".
 
-## Overview
+## Method
 
-The Feasibility Pump (FP) is a heuristic for finding feasible solutions to MIPs. It alternates between:
-1. **Rounding** an LP-feasible solution to obtain an integer point
-2. **Projecting** the rounded point back onto the LP relaxation
-
-This implementation replaces the standard LP projection with **Frank-Wolfe** optimization, which projects onto the LP feasible region by minimizing a distance function.
-
-The **Frank-Wolfe** (FW) algorithm (also known as the conditional gradient method) is an iterative first-order method for constrained optimization. Instead of projecting the gradient step back onto the feasible set (as in projected gradient methods), each FW iteration solves a simpler **Linear Minimization Oracle (LMO)** — finding the vertex of the feasible region in the direction of the negative gradient. The next iterate is then a convex combination of the current point and this vertex, which keeps all iterates feasible by construction. This makes FW particularly well-suited for LP-feasible regions, where the LMO is just an LP solve.
-
-## Algorithm
+The feasibility pump alternates between two steps until the rounded point is feasible:
 
 ```
-x <- LP solution
-repeat:
-    xRound <- round(x)           # Round binary variables
-    x <- FrankWolfe(min ||x - xRound||, s.t. x is LP feasible)  # Project back
-until x is integral or time limit / max iterations
+xFrac <- root LP solution
+repeat
+    xRound <- round the integer variables of xFrac
+    submit xRound to SCIP, stop if it is accepted
+    xFrac  <- point of the LP relaxation closest to xRound
+until a solution is found or a limit is reached
 ```
 
-## Features
+The classical pump computes the closest point with an LP. Here it is computed with Frank-Wolfe from [FrankWolfe.jl](https://github.com/ZIB-IOL/FrankWolfe.jl). Each Frank-Wolfe iteration solves one LP over the relaxation, the linear minimization oracle, and moves towards the vertex it returns, so every iterate stays LP-feasible.
 
-- **Three projection norms**:
-  - `euclidean`: Minimizes L2 distance (smooth, standard FP)
-  - `manhattan`: Minimizes L1 distance (non-smooth)
-  - `smoothManhattan`: Minimizes L1 distance with a smooth approximation
+The pump works in two stages, first only the binaries and then all integer variables. When the rounding repeats or the distance stops improving, the rounding is perturbed, and after too many perturbations it is restarted.
 
-- **Four FW variants**: `vanilla`, `away`, `blended_pairwise`, `blended`
+## Requirements
 
-- **Five line search strategies**: `unitary`, `agnostic`, `backtracking`, `secant`, `adaptive`
+- Julia 1.12
+- The packages in `Project.toml`. SCIP comes with SCIP.jl. FrankWolfe.jl is pinned to 0.6.4, because `src/fw/linesearch.jl` adapts code from that version.
 
-- **Cycle detection**:
-  - *Rounding cycle*: same rounded solution visited again → perturb rounding target
-
-- **SCIP integration**: Runs as a SCIP primal heuristic at the root node
+```bash
+julia --project -e 'using Pkg; Pkg.instantiate()'
+```
 
 ## Usage
 
 ```bash
-julia --project main.jl <fileName.mps> [key=value ...]
+julia --project main.jl <instance> [config.cfg] [key=value ...]
 ```
 
-All arguments are optional and fall back to `settings/fpfw.cfg`. The cfg file is required.
+- `<instance>` is an `.mps`, `.mps.gz` or `.lp` file.
+- `config.cfg` is a path, or a path relative to `settings/`. Without it, `settings/fpfw.cfg` is used.
+- `key=value` arguments override single settings of the config file.
+- `resultsDir=<dir>` writes the statistics of the run to `<dir>/results.json`.
 
 Examples:
+
 ```bash
-julia --project main.jl ./testcase/test1.mps
-julia --project main.jl ./testcase/test1.mps norm=euclidean seed=123
+julia --project main.jl testcase/test1.mps presolve=false
+julia --project main.jl testcase/test4.mps presolve=false norm=euclidean fwStepSize=adaptive seed=3
+julia --project main.jl instance.mps.gz lock/euc_vanilla_unitary_t2_k20.cfg resultsDir=out
 ```
 
-## Configuration
+The instances in `testcase/` are small enough that SCIP's presolving solves them on its own, so the examples turn presolving off to let the pump run.
 
-Settings are loaded in priority order: **command-line args > `settings/fpfw.cfg`**
+`warmup.jl` takes the same arguments. It solves the instance twice and keeps only the second run, so the measured times do not include Julia's compilation. All experiments of the thesis were run this way.
 
-`settings/fpfw.cfg` (run configuration):
+## Settings
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `norm` | `manhattan` | Projection norm (`euclidean`, `manhattan`, `smoothManhattan`) |
-| `fwVariant` | `vanilla` | FW variant (`vanilla`, `away`, `blended_pairwise`, `blended`) |
-| `fwMaxIterations` | `1` | Max Frank-Wolfe iterations per FP projection step |
-| `fwLineSearch` | `unitary` | Line search (`unitary`, `agnostic`, `backtracking`, `secant`, `adaptive`) |
-| `timeLimit` | `300.0` | Total heuristic time limit (seconds) |
-| `randomizedRounding` | `false` | Randomized rounding threshold |
-| `randomFeasibilityCheck` | `false` | Randomized feasibility check |
-| `fwWarmStart` | `true` | Warm-start FW active set across FP iterations |
-| `lmoWarmStart` | `true` | Warm-start the LMO's LP basis across FP iterations |
-| `useSubMIP` | `false` | Fall back to fixing integer vars and resolving the LP when rounding fails |
-| `presolve` | `true` | Enable SCIP presolving |
-| `seed` | `42` | Random seed for reproducibility |
-| `enablePlot` | `false` | Plot FW iterates (2D instances only) |
-| `verbose` | `false` | Print detailed per-iteration output |
+These keys must be set in the config file or on the command line:
 
-`src/dependencies.jl` (algorithm constants):
+| Key | Values | Meaning |
+|-----|--------|---------|
+| `runName` | text | name stored in `results.json` |
+| `norm` | `euclidean`, `manhattan` | distance used in the projection |
+| `fwVariant` | `vanilla`, `away`, `blended_pairwise`, `blended` | Frank-Wolfe variant |
+| `fwStepSize` | `unitary`, `agnostic`, `fixed`, `adaptive`, `secant`, `backtracking` | step size rule, the last three need `euclidean` |
+| `fwMaxIterations` | integer >= 1 | Frank-Wolfe iterations per projection |
+| `timeLimit` | seconds | time limit of the heuristic |
+| `alpha`, `alphaFactor` | numbers in [0, 1] and (0, 1) | weight of the objective and its decay per iteration, 0 turns it off |
+| `randomizedRounding` | `true`, `false` | random rounding threshold instead of 0.5 |
+| `randomFeasibilityCheck` | `true`, `false` | try a few random roundings of the current point each iteration |
+| `walksatPerturb` | `true`, `false` | fill up perturbations with variables of violated rows |
+| `fwWarmStart` | `true`, `false` | keep the active set between projections, `euclidean` only |
+| `lmoWarmStart` | `true`, `false` | LMO on SCIP's LP interface with a warm-started basis, otherwise a new MOI model |
+| `useDive` | `true`, `false` | fix the integers to the rounding and solve the LP for the continuous variables |
+| `presolve` | `true`, `false` | SCIP presolving |
+| `seed` | integer | random seed |
+| `verbose` | 0 to 3 | 0 summary, 1 pump table, 2 debug output per iteration, 3 also SCIP's log and the xRound and xProj vectors |
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `DEF_INT_TOLERANCE` | `1e-6` | Tolerance for feasibility/integrality checks |
-| `DEF_FW_TOLERANCE` | `1e-7` | FW convergence tolerance (duality gap) |
-| `DEF_MAX_STAGNATION` | `3` | Max iterations without improvement before perturbing |
-| `DEF_MAX_PERTURBS` | `3` | Max stagnation-triggered perturbs before restarting |
-| `DEF_BIGM` / `DEF_BIGBIGM` | `1e9` / `1e15` | Big-M constants used when perturbing general integer variables |
-| `DEF_RAND_FEAS_ITER_LIMIT` | `100` | Max attempts for randomized feasibility rounding |
-| `DEF_MAX_INT_DIGITS` | `7` | Switch a pump-table float column to scientific notation beyond this many integer digits |
+Optional keys, with their defaults:
 
-## Dependencies
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `fixedStepSize` | 0.5 | step size for `fwStepSize=fixed` |
+| `fwStallMaxIters` | 0 | stop a projection after this many Frank-Wolfe iterations without enough progress in the dual gap, 0 turns it off |
+| `fwMinImprovement` | 0.10 | relative dual gap progress that counts as progress |
+| `fwLockThreshold` | 0 | fix a variable in the LMO after its rounding stayed the same this many iterations, 0 turns it off, needs `lmoWarmStart` and `euclidean` |
+| `fwLockMaxFrac`, `fwLockCap` | 0.1, 100 | limit on new locks per iteration, as a share of the columns and as a number |
+| `fwActiveSetRound` | false | round a random vertex of the active set instead of the current point |
+| `fwActiveSetRoundStagnation`, `fwActiveSetRoundMaxStagnation` | 0, 0 | range of the stagnation counter in which `fwActiveSetRound` is used |
+| `fwAsrShakes` | 0 | roundings of active set vertices tried before a perturbation |
+| `fwResetOnEscape` | false | drop the active set after a perturbation or restart |
+| `exactCycleCheck` | true | with `unitary`, perturb when a rounding repeats exactly |
+| `pumpStagnation` | true | perturb when the distance stops improving |
+| `scipTimeLimit` | 0 | time limit for SCIP before the heuristic starts, 0 uses `timeLimit` |
 
-- [SCIP.jl](https://github.com/scipopt/SCIP.jl) - MIP solver
-- [FrankWolfe.jl](https://github.com/ZIB-IOL/FrankWolfe.jl) - Frank-Wolfe algorithm
-- JuMP
+Fixed parameters of the pump, such as stage limits, perturbation counts and tolerances, are in `src/constants.jl`. The config files used in the thesis are in the subfolders of `settings/`.
 
-## File Structure
+## Experiments
+
+The scripts in `scripts/` run on a SLURM cluster. Partition, node constraint and Julia path are set in `scripts/cluster.env`. They expect the instances in `../instances/miplib_selected` and write to `../compResult`, both next to the repository.
+
+- `scripts/instance_filter/` selects the MIPLIB 2017 instances by a root node test and copies them into `miplib_selected`.
+- `scripts/experiment/submit_sweep.sh` runs configs over seeds and instances as one array job. Run it with `-R` to use `warmup.jl`.
+- `scripts/experiment/rerun_instance.sh` reruns one instance of a sweep.
+- `scripts/experiment/analyze_configs.sh` and `summarize_folder.sh` collect the `results.json` files into tables.
+
+The primal gap is computed against the best known objective values in `data/miplib2017-v36.solu`.
+
+## Repository layout
 
 ```
-├── main.jl                  # Entry point — parses args and calls runInstance
-├── settings/
-│   └── fpfw.cfg             # Run configuration
-├── src/
-│   ├── dependencies.jl      # Structs, constants, and valid option sets
-│   ├── fw/
-│   │   ├── driver.jl        # Builds FW objective/gradient/line-search, dispatches to FrankWolfe.jl variants
-│   │   ├── lmoLPI.jl        # LMO backed by SCIP's raw LPI (default, warm-startable)
-│   │   └── lmoMOI.jl        # LMO backed by MathOptInterface (cold-start fallback)
-│   ├── heur/
-│   │   ├── fpfwheur.jl      # Main FPFW heuristic implementation (SCIP.find_primal_solution)
-│   │   ├── pump.jl          # Rounding, cycle-detection hashing, perturb/restart mechanics
-│   │   └── runner.jl        # runInstance — sets up and runs the solver
-│   ├── scip/
-│   │   ├── setup.jl         # JuMP-level SCIP solver configuration
-│   │   ├── queries.jl       # Read-only SCIP/LP state queries
-│   │   └── submit.jl        # Solution submission and sub-MIP solving (mutates SCIP state)
-│   └── utils/
-│       ├── config.jl        # Configuration loading and validation
-│       ├── stats.jl         # Stats aggregation and console reporting
-│       ├── display.jl       # Pump-table formatting
-│       └── plot.jl          # 2D iterate plotting (optional)
-└── testcase/                # Sample .mps instances
+main.jl, warmup.jl     entry points
+settings/              config files
+data/                  MIPLIB solution values and the instance filter result
+scripts/               cluster and analysis scripts
+testcase/              small example instances
+src/
+  FPmeetsFW.jl         module and includes
+  structures.jl        config, statistics and state types
+  constants.jl         fixed parameters
+  heur/
+    fpfw.jl            the pump loop, called by SCIP
+    pump.jl            rounding, perturbation, restart, randomized check
+    lock.jl            bound locking in the LMO
+    runner.jl          reads the instance and runs SCIP
+  fw/
+    driver.jl          objective, gradient and call of the Frank-Wolfe variant
+    linesearch.jl      step size rules, including a guarded adaptive step
+    lmoLPI.jl          LMO on SCIP's LP interface
+    lmoMOI.jl          LMO as a separate MOI model
+    diagnostics.jl     active set counts for debugging
+  scip/
+    setup.jl           SCIP parameters
+    queries.jl         reading the LP and checking solutions
+    submit.jl          submitting solutions and the dive
+  utils/
+    config.jl          reading and checking the settings
+    stats.jl           statistics, printed summary and results.json
+    display.jl         console output of the pump
 ```

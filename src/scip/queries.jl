@@ -1,3 +1,6 @@
+# Read-only queries on SCIP's current LP and on candidate solutions.
+
+# Collect the LP columns, rows and index lists the heuristic works with
 function getLPInfo(scip::Ptr{SCIP.SCIP_})
     ncols = SCIP.SCIPgetNLPCols(scip)
     nrows = SCIP.SCIPgetNLPRows(scip)
@@ -17,12 +20,14 @@ function getLPInfo(scip::Ptr{SCIP.SCIP_})
         var = SCIP.SCIPcolGetVar(lpCols[j])
         objCoeffs[j] = SCIP.SCIPvarGetObj(var)
 
-        # Remove fixed variables from the index lists
+        # Skip fixed variables in the index lists
         isFixed = SCIP.SCIPvarGetLbLocal(var) == SCIP.SCIPvarGetUbLocal(var)
-        if !isFixed && SCIP.SCIPvarGetType(var) == SCIP.SCIP_VARTYPE_BINARY
-            push!(binIdx, j)
-        elseif !isFixed && SCIP.SCIPvarGetType(var) == SCIP.SCIP_VARTYPE_INTEGER
-            push!(gIntIdx, j)
+        if !isFixed
+            if SCIP.SCIPvarGetType(var) == SCIP.SCIP_VARTYPE_BINARY
+                push!(binIdx, j)
+            elseif SCIP.SCIPvarGetType(var) == SCIP.SCIP_VARTYPE_INTEGER
+                push!(gIntIdx, j)
+            end
         end
 
         initSol[j] = SCIP.SCIPcolGetPrimsol(lpCols[j])
@@ -35,16 +40,19 @@ function getLPInfo(scip::Ptr{SCIP.SCIP_})
     return LPInfo(; lpCols, lpRows, objCoeffs, objScale, colDict, binIdx, binSet, gIntIdx, intIdx, ncols, nrows, initSol)
 end
 
-function origObjective(scip::Ptr{SCIP.SCIP_}, lpCols::Vector{Ptr{SCIP.SCIP_COL}}, sol::Vector{Float64}, ncols::Int32)
-    transObj = sum(sol[j] * SCIP.SCIPvarGetObj(SCIP.SCIPcolGetVar(lpCols[j])) for j in 1:ncols)
+# Objective value of sol in the original problem space
+function origObjective(scip::Ptr{SCIP.SCIP_}, objCoeffs::Vector{Float64}, sol::Vector{Float64})
+    transObj = sum(sol[j] * objCoeffs[j] for j in eachindex(objCoeffs))
     return SCIP.SCIPretransformObj(scip, transObj)
 end
 
+# Whether v is integral within SCIP's tolerance
 function isVarInteger(scip::Ptr{SCIP.SCIP_}, v::Float64)
     return SCIP.SCIPisEQ(scip, v, round(v)) == SCIP.TRUE
 end
 
-function countFracVars(scip::Ptr{SCIP.SCIP_}, intIdx::Vector{Int},x::Vector{Float64})
+# Number of integer variables with a fractional value in x
+function countFracVars(scip::Ptr{SCIP.SCIP_}, intIdx::Vector{Int}, x::Vector{Float64})
     cnt = 0
     for i in intIdx
         if !isVarInteger(scip, x[i])
@@ -54,11 +62,11 @@ function countFracVars(scip::Ptr{SCIP.SCIP_}, intIdx::Vector{Int},x::Vector{Floa
     return cnt
 end
 
-# Helper function to check LP feasibility
+# Check whether sol satisfies the bounds and rows of the LP
 function isSolutionLPFeasible(
     scip::Ptr{SCIP.SCIP_},
-    lpRows::Vector{Ptr{SCIP.SCIP_ROW}},
     lpCols::Vector{Ptr{SCIP.SCIP_COL}},
+    lpRows::Vector{Ptr{SCIP.SCIP_ROW}},
     sol::Vector{Float64},
     colDict::Dict{Ptr{SCIP.SCIP_COL}, Int},
 )::Bool
@@ -101,12 +109,7 @@ function isSolutionLPFeasible(
     return true
 end
 
-# Helper function to check integrality
+# Check whether all integer variables of sol are integral
 function isSolutionIntegral(scip::Ptr{SCIP.SCIP_}, sol::Vector{Float64}, intIdx::Vector{Int})
-    for i in intIdx
-        if !isVarInteger(scip, sol[i])
-            return false
-        end
-    end
-    return true
+    return countFracVars(scip, intIdx, sol) == 0
 end

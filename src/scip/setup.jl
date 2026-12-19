@@ -1,4 +1,5 @@
-# SCIP configuration and setup utilities for isolated testing of FPFW heuristic
+# SCIP setup for the runs: other heuristics, cuts and by default presolve off, so only FPFW finds solutions.
+
 function set_param(model::JuMP.Model, param::String, value)
     JuMP.set_attribute(model, param, value)
 end
@@ -46,39 +47,6 @@ function disable_all_heuristics!(model::JuMP.Model)
     set_param(model, "heuristics/mpec/freq", -1)
     set_param(model, "heuristics/multistart/freq", -1)
     set_param(model, "heuristics/trysol/freq", -1)
-end
-
-function disable_separators!(model::JuMP.Model)
-    set_param(model, "separating/disjunctive/freq", -1)
-    set_param(model, "separating/impliedbounds/freq", -1)
-    set_param(model, "separating/gomory/freq", -1)
-    set_param(model, "separating/strongcg/freq", -1)
-    set_param(model, "separating/aggregation/freq", -1)
-    set_param(model, "separating/clique/freq", -1)
-    set_param(model, "separating/zerohalf/freq", -1)
-    set_param(model, "separating/mcf/freq", -1)
-    set_param(model, "separating/flowcover/freq", -1)
-    set_param(model, "separating/cmir/freq", -1)
-    set_param(model, "separating/rapidlearning/freq", -1)
-    set_param(model, "constraints/cardinality/sepafreq", -1)
-    set_param(model, "constraints/SOS1/sepafreq", -1)
-    set_param(model, "constraints/SOS2/sepafreq", -1)
-    set_param(model, "constraints/varbound/sepafreq", -1)
-    set_param(model, "constraints/knapsack/sepafreq", -1)
-    set_param(model, "constraints/setppc/sepafreq", -1)
-    set_param(model, "constraints/linking/sepafreq", -1)
-    set_param(model, "constraints/or/sepafreq", -1)
-    set_param(model, "constraints/and/sepafreq", -1)
-    set_param(model, "constraints/xor/sepafreq", -1)
-    set_param(model, "constraints/linear/sepafreq", -1)
-    set_param(model, "constraints/orbisack/sepafreq", -1)
-    set_param(model, "constraints/symresack/sepafreq", -1)
-    set_param(model, "constraints/logicor/sepafreq", -1)
-    set_param(model, "constraints/cumulative/sepafreq", -1)
-    set_param(model, "constraints/nonlinear/sepafreq", -1)
-    set_param(model, "separating/mixing/freq", -1)
-    set_param(model, "separating/rlt/freq", -1)
-    set_param(model, "constraints/indicator/sepafreq", -1)
 end
 
 function disable_cuts!(model::JuMP.Model)

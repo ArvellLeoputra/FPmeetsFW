@@ -1,4 +1,6 @@
-# Rounding threshold generator
+# Pump steps: rounding, perturbation, restart and the randomized feasibility check.
+
+# Rounding threshold, 0.5 or random if randomized rounding is on
 function getRoundingThreshold(random::Bool)
     if !random
         return 0.5
@@ -12,7 +14,7 @@ function getRoundingThreshold(random::Bool)
     end
 end
 
-# Weighted-random pick of one active-set atom, probability proportional to its FW weight
+# Pick one vertex of the active set at random, with probability equal to its weight
 function sampleActiveSetAtom(activeSet)
     r = rand() * sum(activeSet.weights)
     cum = 0.0
@@ -22,30 +24,30 @@ function sampleActiveSetAtom(activeSet)
             return activeSet.atoms[i]
         end
     end
-    return activeSet.atoms[end]  # floating-point fallback
+    return activeSet.atoms[end]  # in case rounding errors keep r above the sum
 end
 
+# Round the given integer variables of x into xRound, the other entries are copied from x
 function roundSolution!(
     xRound::Vector{Float64},
     x::Vector{Float64},
     intIdx::Vector{Int},
     randRound::Bool
 )::Nothing
-    xRound .= x  # refresh continuous/inactive-stage entries from the current LP solution
+    xRound .= x
     threshold = getRoundingThreshold(randRound)
     for i in intIdx
         xRound[i] = floor(x[i] + threshold)
     end
 end
 
-# Hash function for cycle detection (only hashes integer variable values).
-# Hashes the already-integer-valued Float64s directly rather than converting
-# to Int, since a diverged iterate can round to a value outside Int64's range.
+# Hash of the integer variables of xRound, for cycle detection.
+# The values stay Float64, since a diverged point can round to a value outside the Int64 range.
 function hashRounded(xRound::Vector{Float64}, intIdx::Vector{Int})
     return hash(@view xRound[intIdx])
 end
 
-# Compute the support of the violated constraints in the LP, restricted to eligible variables
+# Eligible variables that appear in a violated LP row
 function infeasibleSupport(
     scip::Ptr{SCIP.SCIP_},
     lpRows::Vector{Ptr{SCIP.SCIP_ROW}},
@@ -88,7 +90,7 @@ function infeasibleSupport(
     return supp
 end
 
-# Flip a single perturbation candidate
+# Flip one variable: binaries to the other value, general integers by one toward the inside of the domain
 function flipRounded!(
     scip::Ptr{SCIP.SCIP_},
     xRound::Vector{Float64},
@@ -124,6 +126,8 @@ function flipRounded!(
     end
 end
 
+# Flip the integer variables furthest from xFrac, filled up with WalkSAT if enabled.
+# Returns the number of flips and how many of them came from WalkSAT.
 function perturb(
     scip::Ptr{SCIP.SCIP_},
     xRound::Vector{Float64},
@@ -159,21 +163,20 @@ function perturb(
         nFracFlips = clamp(nFlips, 1, length(fracVars))
     end
 
-    # WalkSAT perturbation: if there are too few fractional variables to reach the flip target,
-    # fill the rest with a random subset of the variables appearing in violated constraints.
+    # WalkSAT: if there are too few fractional variables for the flip target,
+    # fill up with random variables from violated rows
     varsToFlip = fracVars[1:nFracFlips]
     if config.walksatPerturb && nFracFlips < nFlips
         nNeeded = nFlips - nFracFlips
-        eligible = st.activeIntIdxSet  # cached, run/stage-invariant - never mutated by infeasibleSupport
+        eligible = st.activeIntIdxSet
 
         # Get the support of infeasible constraints
         supp = infeasibleSupport(scip, lp.lpRows, xRound, lp.colDict, eligible)
         for (_, i) in fracVars
-            delete!(supp, i)  # delete if already in the selected vars
+            delete!(supp, i)  # already a candidate
         end
 
-        xsupp = collect(supp)  # convert to array for shuffling
-        # TODO:  weight shuffle the variables, the more the variables appear inside violated constraints, the "hopefully" better it is to perturb this
+        xsupp = collect(supp)
         shuffle!(MersenneTwister(config.seed), xsupp)  # MersenneTwister for reproducibility
         for i in xsupp[1:min(nNeeded, length(xsupp))]
             push!(varsToFlip, (0.0, i))
@@ -198,7 +201,7 @@ function perturb(
     return length(varsToFlip), nWalksat
 end
 
-# Randomize a single general integer within its domain, biased away from its current value once near a bound
+# Set one general integer to a random value in its domain, or near its current value if the domain is large
 function randomizeGeneralInt!(
     xRound::Vector{Float64},
     i::Int,
@@ -222,6 +225,7 @@ function randomizeGeneralInt!(
     xRound[i] = clamp(floor(newVal), lb, ub)
 end
 
+# Strong random change of xRound when perturbing is not enough. Returns the number of changed variables.
 function restart(
     scip::Ptr{SCIP.SCIP_},
     xRound::Vector{Float64},
@@ -275,7 +279,7 @@ function restart(
             end
         end
     else
-        # Safety net: no general integers to perturb, so shake all binaries hard if nothing changed above
+        # Without general integers, flip each binary with probability 0.5 if nothing changed above
         if changed == 0
             for i in lp.binIdx
                 if rand() > 0.5
@@ -293,24 +297,23 @@ function restart(
     return changed
 end
 
-# Randomized feasibility probe: probabilistically round the current LP point xFrac several times and
-# submit each to SCIP. Returns true as soon as one is accepted, leaving the MIP-feasible point in xProbe.
-# Called at both stages with all integer constrained variables considered.
+# Round xFrac randomly several times and submit each rounding to SCIP, over all integer variables.
+# Returns whether a rounding was accepted, left in xProbe, and whether any rounding was tried.
 function randFeasCheck!(
     scip::Ptr{SCIP.SCIP_},
-    heur_ptr::Ptr{SCIP.SCIP_HEUR},
+    heurPtr::Ptr{SCIP.SCIP_HEUR},
     lp::LPInfo,
     xFrac::Vector{Float64},
     xProbe::Vector{Float64}
 )::Tuple{Bool, Bool}
     k = count(i -> !isVarInteger(scip, xFrac[i]), lp.intIdx)
 
-    # Cap the nFrac to minimize randRound time. The second return value reports whether any probe was tried
+    # Skip if there are no or too many fractional variables, to keep the check cheap
     if k == 0 || k > DEF_RAND_FEAS_MAX_FRAC
         return false, false
     end
 
-    # Cap nProbes to 2^k, where k = # fractional integer vars
+    # At most 2^k probes for k fractional variables
     nProbes = min(DEF_RAND_FEAS_ITER_LIMIT, 1 << min(k, 10))
 
     for _ in 1:nProbes
@@ -321,7 +324,7 @@ function randFeasCheck!(
             xProbe[i] = rand() < frac ? ceil(xFrac[i]) : floor(xFrac[i])
         end
 
-        if submitSolution(scip, heur_ptr, lp.lpCols, xProbe, lp.ncols)
+        if submitSolution(scip, heurPtr, lp.lpCols, xProbe, lp.ncols)
             return true, true
         end
     end

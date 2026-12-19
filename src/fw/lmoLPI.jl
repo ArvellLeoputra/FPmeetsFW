@@ -1,4 +1,6 @@
-# The LMO's polytope (lmo.lpi) is built once per stage in buildLPILMO with a placeholder objective
+# LMO on SCIP's LP interface (lmoWarmStart = true): warm-started basis and bound locking.
+
+# Build the LMO's polytope once per stage, with a placeholder objective
 function buildLPILMO(
     scip::Ptr{SCIP.SCIP_},
     lpCols::Vector{Ptr{SCIP.SCIP_COL}},
@@ -6,13 +8,10 @@ function buildLPILMO(
     colDict::Dict{Ptr{SCIP.SCIP_COL}, Int},
     gIntIdx::Vector{Int},
     norm::Symbol,
-    stage::Int,
     ncols::Int32,
     nrows::Int32,
-    verbose::Int;
-    primal::Bool = false
+    verbose::Int
 )
-    # Create SCIPlpi instance
     lpiPtr = Ref{Ptr{SCIP.SCIP_LPI}}(C_NULL)
     msghdlr = SCIP.SCIPgetMessagehdlr(scip)
     SCIP.@SCIP_CALL SCIP.SCIPlpiCreate(lpiPtr, msghdlr, "lmo", SCIP.SCIP_OBJSEN_MINIMIZE)
@@ -23,7 +22,7 @@ function buildLPILMO(
     ub = zeros(Cdouble, ncols)
     inf = SCIP.SCIPlpiInfinity(lpi)
 
-    # Extract the variable bounds
+    # Copy the variable bounds
     for j in 1:ncols
         col = lpCols[j]
         var = SCIP.SCIPcolGetVar(col)
@@ -31,7 +30,6 @@ function buildLPILMO(
         ub[j] = min(SCIP.SCIPvarGetUbLocal(var), inf)
     end
 
-    # Add columns to the LPI
     SCIP.@SCIP_CALL SCIP.SCIPlpiAddCols(
         lpi,
         Cint(ncols),
@@ -58,8 +56,8 @@ function buildLPILMO(
         constant = SCIP.SCIProwGetConstant(row)
         lhs = SCIP.SCIProwGetLhs(row) - constant
         rhs = SCIP.SCIProwGetRhs(row) - constant
-        push!(lhsVec, lhs < -inf ? -inf : lhs)
-        push!(rhsVec, rhs > inf ? inf : rhs)
+        push!(lhsVec, max(lhs, -inf))
+        push!(rhsVec, min(rhs, inf))
         push!(begVec, offset)
 
         nnonz = SCIP.SCIProwGetNNonz(row)
@@ -74,7 +72,6 @@ function buildLPILMO(
         end
     end
 
-    # Add rows to the LPI
     SCIP.@SCIP_CALL SCIP.SCIPlpiAddRows(
         lpi,
         nrows,
@@ -87,12 +84,12 @@ function buildLPILMO(
         nonzVals
     )
 
-    # Add auxiliary block columns for Manhattan norm
+    # Add auxiliary block columns for manhattan norm
     if norm == :manhattan
         nGInt = length(gIntIdx)
         auxObj = ones(Cdouble, nGInt)
         auxLb = zeros(Cdouble, nGInt)
-        auxUb = fill(SCIP.SCIPlpiInfinity(lpi), nGInt)
+        auxUb = fill(inf, nGInt)
 
         SCIP.@SCIP_CALL SCIP.SCIPlpiAddCols(
             lpi,
@@ -118,7 +115,7 @@ function buildLPILMO(
             auxCol = Cint(ncols + k - 1)  # 0-based: aux columns follow the original ncols
             xCol = Cint(i - 1)
 
-            # Row 1: aux_k - x_i >= -xRound_i, i.e. aux_k >= x_i - xRound_i
+            # Row 1: aux_k - x_i >= -xRound_i, i.e. aux_k >= x_i - xRound_i (sides set in LPIupdateRounding!)
             push!(auxLhs, 0.0)
             push!(auxRhs, inf)
             push!(auxBeg, auxOffset)
@@ -160,35 +157,38 @@ function buildLPILMO(
 
     ncolsRef = Ref{Cint}(0)
     nrowsRef = Ref{Cint}(0)
-    SCIP.SCIPlpiGetNCols(lpi, ncolsRef)
-    SCIP.SCIPlpiGetNRows(lpi, nrowsRef)
+    SCIP.@SCIP_CALL SCIP.SCIPlpiGetNCols(lpi, ncolsRef)
+    SCIP.@SCIP_CALL SCIP.SCIPlpiGetNRows(lpi, nrowsRef)
     @assert ncolsRef[] == nlmoCols "LPI ncols $(ncolsRef[]) != LMO ncols $nlmoCols"
     @assert nrowsRef[] == nlmoRows "LPI nrows $(nrowsRef[]) != LMO nrows $nlmoRows"
 
     if verbose > 1
         printstyled("[LMO] ", color=:magenta)
-        @printf("Stage %d: ncols=%d (orig=%d aux=%d) nrows=%d (orig=%d aux=%d)\n",
-            stage, nlmoCols, ncols, nGInt, nlmoRows, nrows, 2 * nGInt)
+        @printf("ncols=%d (orig=%d aux=%d) nrows=%d (orig=%d aux=%d)\n",
+            nlmoCols, ncols, nGInt, nlmoRows, nrows, 2 * nGInt)
     end
 
     return LPILMO(;
         lpi,
         ncols=nlmoCols,
         nrows=nlmoRows,
+        colIdx=Cint.(0:(nlmoCols - 1)),
         origNrows=nrows,
-        origLb=copy(lb),
-        origUb=copy(ub),
-        verbose,
+        origLb=lb,
+        origUb=ub,
         deadline=Ref(Inf),
-        primal,
         simplexIters=Ref(0),
         fallbackCstat=Ref(Cint[]),
         fallbackRstat=Ref(Cint[])
     )
 end
 
-# Update the rounding values in the LMO's LPI
-function LPIupdateRounding!(lmo::LPILMO, gIntIdx::Vector{Int}, xRound::Vector{Float64})
+# Update the aux rows' sides for a new xRound
+function LPIupdateRounding!(
+    lmo::LPILMO,
+    gIntIdx::Vector{Int},
+    xRound::Vector{Float64}
+)
     nAuxRows = 2 * length(gIntIdx)
     ind = Cint.(lmo.origNrows:(lmo.origNrows + nAuxRows - 1))
     lhs = Float64[]
@@ -211,7 +211,7 @@ function LPIlockVars!(lmo::LPILMO, colIdxs::Vector{Int}, values::Vector{Float64}
     SCIP.@SCIP_CALL SCIP.SCIPlpiChgBounds(lmo.lpi, Cint(length(colIdxs)), ind, values, values)
 end
 
-# Restore a previously locked variable's original bounds
+# Restore the original bounds of locked variables
 function LPIunlockVars!(lmo::LPILMO, colIdxs::Vector{Int})
     ind = Cint.(colIdxs .- 1)
     lb = [lmo.origLb[i] for i in colIdxs]
@@ -219,17 +219,18 @@ function LPIunlockVars!(lmo::LPILMO, colIdxs::Vector{Int})
     SCIP.@SCIP_CALL SCIP.SCIPlpiChgBounds(lmo.lpi, Cint(length(colIdxs)), ind, lb, ub)
 end
 
-# Check the LMO's feasibility after locking a variable
+# Check the LMO's feasibility after locking variables
 function LPIcheckFeasible!(lmo::LPILMO)::Bool
+    # at least 1 ms, since 0 would mean no limit
     lpTimeLeft = min(DEF_SCIP_TIME_LIMIT, max(1e-3, lmo.deadline[] - time()))
     SCIP.@SCIP_CALL SCIP.SCIPlpiSetRealpar(lmo.lpi, SCIP.SCIP_LPPAR_LPTILIM, lpTimeLeft)
 
-    # Checked manually so SCIP_LPERROR becomes a catchable error instead of a crash
+    # retcode checked by hand, so SCIP_LPERROR becomes a catchable error instead of a crash
     retcode = SCIP.SCIPlpiSolveDual(lmo.lpi)
     if retcode == SCIP.SCIP_LPERROR
         throw(LMOSolverError())
     elseif retcode != SCIP.SCIP_OKAY
-        error("SCIP.SCIPlpiSolveDual(lmo.lpi) yielded SCIP code $retcode")
+        error("SCIP LPI solve yielded SCIP code $retcode")
     end
 
     if SCIP.SCIPlpiIsTimelimExc(lmo.lpi) == SCIP.TRUE
@@ -244,7 +245,7 @@ function LPIcheckFeasible!(lmo::LPILMO)::Bool
 end
 
 # Read a basis from any given LPI
-function LPIgetBaseFrom(lpi::Ptr{SCIP.SCIP_LPI}, ncols::Int32, nrows::Int32)
+function LPIgetBase(lpi::Ptr{SCIP.SCIP_LPI}, ncols::Int32, nrows::Int32)
     cstat = zeros(Cint, ncols)
     rstat = zeros(Cint, nrows)
     SCIP.@SCIP_CALL SCIP.SCIPlpiGetBase(lpi, cstat, rstat)
@@ -253,28 +254,28 @@ end
 
 # Read the LMO's own current basis
 function LPIgetLMOBase(lmo::LPILMO)
-    return LPIgetBaseFrom(lmo.lpi, lmo.ncols, lmo.nrows)
+    return LPIgetBase(lmo.lpi, lmo.ncols, lmo.nrows)
 end
 
-# Extract LP basis from SCIP's internal LP solver
-function LPIgetBase(scip::Ptr{SCIP.SCIP_}, ncols::Int32, nrows::Int32)
+# Read the basis of SCIP's own LP
+function LPIgetSCIPBase(scip::Ptr{SCIP.SCIP_}, ncols::Int32, nrows::Int32)
     lpiPtr = Ref{Ptr{SCIP.SCIP_LPI}}(C_NULL)
     SCIP.@SCIP_CALL SCIP.SCIPgetLPI(scip, lpiPtr)
     lpi = lpiPtr[]
 
     @assert SCIP.SCIPlpiIsOptimal(lpi) == SCIP.TRUE "LPI is not optimal"
 
-    return LPIgetBaseFrom(lpi, ncols, nrows)
+    return LPIgetBase(lpi, ncols, nrows)
 end
 
-# Set LP basis
+# Set the LMO's basis
 function LPIsetBase(lmo::LPILMO, cstat::Vector{Cint}, rstat::Vector{Cint})
     SCIP.@SCIP_CALL SCIP.SCIPlpiSetBase(lmo.lpi, cstat, rstat)
 end
 
-# Initialize LMO basis from SCIP's internal LP basis
+# Initialize the LMO basis from SCIP's LP basis
 function LPIinitBase(scip::Ptr{SCIP.SCIP_}, lmo::LPILMO, ncols::Int32, nrows::Int32)
-    cstatOrig, rstatOrig = LPIgetBase(scip, ncols, nrows)
+    cstatOrig, rstatOrig = LPIgetSCIPBase(scip, ncols, nrows)
     LPIinitBaseFrom(lmo, cstatOrig, rstatOrig, ncols, nrows)
 end
 
@@ -287,38 +288,32 @@ function LPIinitBaseFrom(lmo::LPILMO, cstatSrc::Vector{Cint}, rstatSrc::Vector{C
     rstat[1:nrows] .= @view rstatSrc[1:nrows]
     LPIsetBase(lmo, cstat, rstat)
 
-    # Track the basis to fallback in case of infeasibility in the LMO's LPI after locking variables
+    # Keep this basis to fall back to if locking makes the LMO infeasible
     lmo.fallbackCstat[] = cstat
     lmo.fallbackRstat[] = rstat
 end
 
-# Compute the extreme point of the LMO's polytope in the direction of the given gradient
-# Called in each Frank-Wolfe iteration
+# One LP solve for the given direction, called in every FW iteration
 function FrankWolfe.compute_extreme_point(lmo::LPILMO, direction::AbstractVector; kwargs...)
-    # Set objective
     SCIP.@SCIP_CALL SCIP.SCIPlpiChgObj(
         lmo.lpi,
         Cint(lmo.ncols),
-        [Cint(i) for i in 0:(lmo.ncols - 1)],
+        lmo.colIdx,
         Vector{Cdouble}(direction)
     )
 
-    # Capture the basis before solving
-    cstatBefore, rstatBefore = LPIgetLMOBase(lmo)
-
-    # Time limit setting, floored at 1ms, instead of 0, to avoid no limit for time limit.
+    # at least 1 ms, since 0 would mean no limit
     lpTimeLeft = min(DEF_SCIP_TIME_LIMIT, max(1e-3, lmo.deadline[] - time()))
     SCIP.@SCIP_CALL SCIP.SCIPlpiSetRealpar(lmo.lpi, SCIP.SCIP_LPPAR_LPTILIM, lpTimeLeft)
 
-    # Solve with the dual or primal simplex. Checked manually so SCIP_LPERROR becomes a catchable error instead of a crash
-    retcode = lmo.primal ? SCIP.SCIPlpiSolvePrimal(lmo.lpi) : SCIP.SCIPlpiSolveDual(lmo.lpi)
+    # retcode checked by hand, so SCIP_LPERROR becomes a catchable error instead of a crash
+    retcode = SCIP.SCIPlpiSolveDual(lmo.lpi)
     if retcode == SCIP.SCIP_LPERROR
         throw(LMOSolverError())
     elseif retcode != SCIP.SCIP_OKAY
         error("SCIP LPI solve yielded SCIP code $retcode")
     end
 
-    # Check if time limit was reached
     if SCIP.SCIPlpiIsTimelimExc(lmo.lpi) == SCIP.TRUE
         throw(LMODeadlineExceeded())
     end
@@ -327,38 +322,16 @@ function FrankWolfe.compute_extreme_point(lmo::LPILMO, direction::AbstractVector
     SCIP.@SCIP_CALL SCIP.SCIPlpiGetIterations(lmo.lpi, simplexIter)
     lmo.simplexIters[] += simplexIter[]
 
-    # Per-solve basis diagnostics are fine-grained (level 3); skip if no simplex iterations were performed
-    verbosed = lmo.verbose >= 2 && simplexIter[] > 0
-
-    if verbosed
-        @printf("LMO basis before solve: cstat L=%d B=%d U=%d | rstat L=%d B=%d U=%d\n",
-            count(==(0), cstatBefore), count(==(1), cstatBefore), count(==(2), cstatBefore),
-            count(==(0), rstatBefore), count(==(1), rstatBefore), count(==(2), rstatBefore))
-
-        cstat, rstat = LPIgetLMOBase(lmo)
-
-        @printf("LMO basis after solve: cstat L=%d B=%d U=%d | rstat L=%d B=%d U=%d iters=%d\n",
-            count(==(0), cstat), count(==(1), cstat), count(==(2), cstat),
-            count(==(0), rstat), count(==(1), rstat), count(==(2), rstat),
-            simplexIter[])
-    end
-
     if SCIP.SCIPlpiIsPrimalFeasible(lmo.lpi) == SCIP.TRUE
         solVector = zeros(SCIP.SCIP_Real, lmo.ncols)
-        obj = Ref{SCIP.SCIP_Real}(0)
         SCIP.@SCIP_CALL SCIP.SCIPlpiGetSol(
             lmo.lpi,
-            obj,
+            C_NULL,
             solVector,
             C_NULL,
             C_NULL,
             C_NULL
         )
-
-        if verbosed
-            @printf("LMO solution: obj=%.4f\n", obj[])
-        end
-
         return solVector
     else
         throw(LMOPrimalInfeasible())

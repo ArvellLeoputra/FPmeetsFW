@@ -13,21 +13,21 @@ function diveSolve(
     prevTimeLimit = Ref{SCIP.SCIP_Real}(0.0)
     SCIP.@SCIP_CALL SCIP.SCIPgetRealParam(scip, "limits/time", prevTimeLimit)
 
-    SCIP.SCIPstartDive(scip)
+    SCIP.@SCIP_CALL SCIP.SCIPstartDive(scip)
     try
         SCIP.@SCIP_CALL SCIP.SCIPsetRealParam(scip, "limits/time", SCIP.SCIPgetSolvingTime(scip) + max(1e-3, remainingTime))
 
         # Fix integer variables to their rounded values
         for i in intIdx
             var = SCIP.SCIPcolGetVar(lpCols[i])
-            SCIP.SCIPchgVarLbDive(scip, var, xRound[i])
-            SCIP.SCIPchgVarUbDive(scip, var, xRound[i])
+            SCIP.@SCIP_CALL SCIP.SCIPchgVarLbDive(scip, var, xRound[i])
+            SCIP.@SCIP_CALL SCIP.SCIPchgVarUbDive(scip, var, xRound[i])
         end
 
         lperror = Ref{SCIP.SCIP_Bool}(SCIP.FALSE)
         cutoff  = Ref{SCIP.SCIP_Bool}(SCIP.FALSE)
 
-        SCIP.SCIPsolveDiveLP(scip, -1, lperror, cutoff)
+        SCIP.@SCIP_CALL SCIP.SCIPsolveDiveLP(scip, -1, lperror, cutoff)
 
         if lperror[] == SCIP.TRUE || cutoff[] == SCIP.TRUE
             return false, Float64[]
@@ -40,7 +40,7 @@ function diveSolve(
             return false, Float64[]
         end
     finally
-        SCIP.SCIPendDive(scip)
+        SCIP.@SCIP_CALL SCIP.SCIPendDive(scip)
         # restore the SCIP time limit
         SCIP.@SCIP_CALL SCIP.SCIPsetRealParam(scip, "limits/time", prevTimeLimit[])
     end
@@ -55,22 +55,19 @@ function submitSolution(
     ncols::Int32
 )
     solPtr = Ref{Ptr{SCIP.SCIP_SOL}}()
-    SCIP.SCIPcreateSol(scip, solPtr, heurPtr)
+    SCIP.@SCIP_CALL SCIP.SCIPcreateSol(scip, solPtr, heurPtr)
     scipSol = solPtr[]
 
     for j in 1:ncols
         col = lpCols[j]
         var = SCIP.SCIPcolGetVar(col)
-        SCIP.SCIPsetSolVal(scip, scipSol, var, sol[j])
+        SCIP.@SCIP_CALL SCIP.SCIPsetSolVal(scip, scipSol, var, sol[j])
     end
 
     stored = Ref{SCIP.SCIP_Bool}()
-    SCIP.SCIPtrySol(scip, scipSol, SCIP.FALSE, SCIP.FALSE, SCIP.TRUE, SCIP.TRUE, SCIP.TRUE, stored)
+    SCIP.@SCIP_CALL SCIP.SCIPtrySol(scip, scipSol, SCIP.FALSE, SCIP.FALSE, SCIP.TRUE, SCIP.TRUE, SCIP.TRUE, stored)
 
-    if stored[] == SCIP.TRUE
-        return true
-    else
-        SCIP.SCIPfreeSol(scip, solPtr)
-        return false
-    end
+    # SCIPtrySol stores a copy, so our solution is freed in both cases
+    SCIP.@SCIP_CALL SCIP.SCIPfreeSol(scip, solPtr)
+    return stored[] == SCIP.TRUE
 end

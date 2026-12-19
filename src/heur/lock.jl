@@ -1,4 +1,6 @@
-# Track per-variable round stability and lock/unlock the LMO's bounds as variables settle or change.
+# Bound locking in the LPI LMO: variables whose rounding stays the same are fixed in the LMO.
+
+# Count how long each variable keeps its rounding, lock stable ones and unlock those that changed
 function updateLockState!(
     scip::Ptr{SCIP.SCIP_},
     st::StageState,
@@ -13,7 +15,7 @@ function updateLockState!(
         return
     end
 
-    # Skip the stage's first iteration: prevRound isn't a real prior observation yet, to avoid false positive
+    # In the stage's first iteration prevRound does not hold a previous rounding yet
     if st.stageIter <= 1
         return
     end
@@ -40,8 +42,8 @@ function updateLockState!(
         LPIunlockVars!(lmo, toUnlock)
     end
 
-    # Lock candidates one at a time, most-stable first, each feasibility-checked before being kept.
-    # Capped per iteration so locking ramps up gradually.
+    # Lock candidates one at a time, most stable first, and keep a lock only if the LMO stays feasible.
+    # The number of new locks per iteration is capped, so locking grows gradually.
     if !isempty(lockQueue)
         sort!(lockQueue, by = i -> st.roundStableCount[i], rev = true)
         cap = min(max(1, round(Int, config.fwLockMaxFrac * ncols)), config.fwLockCap)
@@ -61,9 +63,10 @@ function updateLockState!(
                     stats.lockRejected += 1
                 end
             catch e
-                (e isa LMODeadlineExceeded || e isa LMOSolverError) || rethrow()
-                # Out of time or a solver glitch mid-check: i is pinned but was never added to
-                # lockedIdx, so unlockAll! would never find it later. Unlock it directly before giving up.
+                if !(e isa LMODeadlineExceeded || e isa LMOSolverError)
+                    rethrow()
+                end
+                # i is locked but not yet in lockedIdx, so unlockAll! would miss it. Unlock it here.
                 LPIunlockVars!(lmo, [i])
                 stats.lockCheckSimplexIters += lmo.simplexIters[] - simplexItersBefore
                 break
@@ -75,7 +78,7 @@ function updateLockState!(
     stats.lockVarsPeak = max(stats.lockVarsPeak, length(st.lockedIdx))
 end
 
-# Safety net for LMOPrimalInfeasible: undo all locks and reset the stability counters.
+# Undo all locks and reset the counters, used when locking made the LMO infeasible
 function unlockAll!(st::StageState, lmo::FrankWolfe.LinearMinimizationOracle)
     if isempty(st.lockedIdx)
         return

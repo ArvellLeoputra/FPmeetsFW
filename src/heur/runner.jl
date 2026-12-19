@@ -1,3 +1,6 @@
+# Solve one instance with the FPFW heuristic and write the results.
+
+# Read the instance, run SCIP with the heuristic at the root, then print and save the statistics
 function runInstance(fileName::String, config::FPFWConfig, resultsDir::String="")
     printstyled("Timestamp: ", Dates.format(Dates.now(), "yyyy-mm-dd HH:MM:SS"), "\n", color=:cyan)
 
@@ -9,7 +12,7 @@ function runInstance(fileName::String, config::FPFWConfig, resultsDir::String=""
     backend = JuMP.unsafe_backend(model)
     scip = backend.inner
 
-    SCIP.SCIPreadProb(scip, fileName, C_NULL)
+    SCIP.@SCIP_CALL SCIP.SCIPreadProb(scip, fileName, C_NULL)
 
     printRunInfo(scip, config)
     printConfigs(config)
@@ -22,6 +25,7 @@ function runInstance(fileName::String, config::FPFWConfig, resultsDir::String=""
         priority=9999,
         timing_mask=SCIP.SCIP_HEURTIMING_DURINGLPLOOP
     )
+    # Not checked: SCIP can end with an LP error after the heuristic, and the results are still written
     SCIP.SCIPsolve(scip)
 
     totalTime = timeElapsed(globalStartTime)

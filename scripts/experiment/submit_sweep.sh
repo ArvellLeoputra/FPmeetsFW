@@ -9,7 +9,7 @@
 #   -t TIME    walltime per task (default 1:00:00)
 #   -j N       max concurrent tasks (default 64)
 #   -n NAME    sweep name (default sweep)
-#   -R         run via clean.jl (untimed warm-up solve first)
+#   -R         run via warmup.jl (untimed warm-up solve first)
 #   -x         exclusive nodes
 #   -y         overwrite existing result folders without asking
 #   -d         dry run, only build the task list
@@ -28,7 +28,7 @@ SWEEP_NAME="sweep"
 EXCLUSIVE=0
 ASSUME_YES=0
 DRY_RUN=0
-USE_CLEAN=0
+USE_WARMUP=0
 
 while getopts "s:t:j:n:xyRd" opt; do
     case "$opt" in
@@ -38,7 +38,7 @@ while getopts "s:t:j:n:xyRd" opt; do
         n) SWEEP_NAME="$OPTARG" ;;
         x) EXCLUSIVE=1 ;;
         y) ASSUME_YES=1 ;;
-        R) USE_CLEAN=1 ;;
+        R) USE_WARMUP=1 ;;
         d) DRY_RUN=1 ;;
         *) usage >&2; exit 1 ;;
     esac
@@ -46,7 +46,7 @@ done
 shift $((OPTIND - 1))
 
 RUNNER="main.jl"
-[ "$USE_CLEAN" = 1 ] && RUNNER="clean.jl"
+[ "$USE_WARMUP" = 1 ] && RUNNER="warmup.jl"
 
 if [ $# -lt 1 ]; then
     echo "Error: need at least one <cfg>" >&2

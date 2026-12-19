@@ -4,15 +4,8 @@
 # Editor
 .vscode/
 
-# Personal files
-structure.md
-miplib_binary/
-miplib_full/
+# Filter script output
 misc/
-settings/
 
 # Julia
 Manifest.toml
-
-# Local analysis output
-observ/

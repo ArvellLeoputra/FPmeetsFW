@@ -1,17 +1,21 @@
-mutable struct PumpDisplayColumn
+# Console output of the pump: the iteration table at verbose 1 and one line per iteration at verbose >= 2.
+
+struct PumpDisplayColumn
     name::String
     width::Int
     decimals::Int
 end
 
-mutable struct PumpDisplay
+struct PumpDisplay
     column::Vector{PumpDisplayColumn}
 end
 
+# Add a column to the iteration table
 function addColumn!(display::PumpDisplay, name::String, width::Int, decimals::Int = 0)
     push!(display.column, PumpDisplayColumn(name, width, decimals))
 end
 
+# Print the column names
 function printHeader!(display::PumpDisplay)
     for col in display.column
         print(rpad(col.name, col.width))
@@ -19,6 +23,7 @@ function printHeader!(display::PumpDisplay)
     println()
 end
 
+# Format a number with the column's decimals, in scientific notation if the integer part is too long
 function formatValue(val::Float64, decimals::Int)
     if isnan(val)
         return "NaN"
@@ -35,10 +40,12 @@ function formatValue(val::Float64, decimals::Int)
     return Printf.format(Printf.Format("%.$(decimals)e"), val)
 end
 
+# Number of flips, or empty if there were none
 function formatFlips(flips::Int)
     return flips > 0 ? string(flips) : ""
 end
 
+# Print one row of the iteration table
 function printRow!(display::PumpDisplay, values...)
     # Reprint the header every 10 iterations (values[1] is the iteration number).
     iter = values[1]
@@ -55,10 +62,12 @@ function printRow!(display::PumpDisplay, values...)
     println()
 end
 
+# Print presolve, root LP and degeneracy information before the pump starts
 function printInitialSolveInfo(scip, initObj, intIdx)
-    deg = Ref{Cdouble}(0.0)  # deg: fraction of non-basic vars with zero reduced cost (degeneracy)
-    # high degeneracy => more likely to have multiple optimal solutions
-    varconsratio = Ref{Cdouble}(0.0)  # varconsratio estimates the face's dimension
+    # deg: share of nonbasic variables with zero reduced cost, high values mean many optimal LP solutions
+    # varconsratio: estimate of the dimension of the optimal face
+    deg = Ref{Cdouble}(0.0)
+    varconsratio = Ref{Cdouble}(0.0)
     SCIP.@SCIP_CALL SCIP.SCIPgetLPDualDegeneracy(scip, deg, varconsratio)
 
     printstyled("[initialSolve]\n", color=:cyan)
@@ -78,17 +87,21 @@ function printInitialSolveInfo(scip, initObj, intIdx)
     @printf("degeneracy = %.4f, var/cons %.4f\n", deg[], varconsratio[])
 end
 
+# Print how many columns and rows of the initial basis are at lower bound, basic or at upper bound
 function printInitialBasisInfo(cstat, rstat)
     @printf("Initial basis: cstat L=%d B=%d U=%d | rstat L=%d B=%d U=%d\n",
         count(==(0), cstat), count(==(1), cstat), count(==(2), cstat),
         count(==(0), rstat), count(==(1), rstat), count(==(2), rstat))
 end
 
+# Build the iteration table, with the alpha and A columns only when they are used
 function setupPumpDisplay(config)
     pumpDisplay = PumpDisplay(PumpDisplayColumn[])
     addColumn!(pumpDisplay, "iter", 7)
     addColumn!(pumpDisplay, "stage", 7)
-    config.alpha > 0.0 && addColumn!(pumpDisplay, "alpha", 9, 4)
+    if config.alpha > 0.0
+        addColumn!(pumpDisplay, "alpha", 9, 4)
+    end
     addColumn!(pumpDisplay, "origObj", 15, 2)
     addColumn!(pumpDisplay, "projObj", 15, 4)
     addColumn!(pumpDisplay, "step", 15, 4)
@@ -97,7 +110,9 @@ function setupPumpDisplay(config)
     addColumn!(pumpDisplay, "fwGap", 13, 6)
     addColumn!(pumpDisplay, "time", 10, 2)
     addColumn!(pumpDisplay, "#flips", 8)
-    config.fwAsrShakes > 0 && addColumn!(pumpDisplay, "A", 3)
+    if config.fwAsrShakes > 0
+        addColumn!(pumpDisplay, "A", 3)
+    end
     addColumn!(pumpDisplay, "P", 3)
     addColumn!(pumpDisplay, "R", 3)
     addColumn!(pumpDisplay, "status", 14)
@@ -131,7 +146,7 @@ function printVerboseIteration(
         shakeFlag, perturbed ? "*" : " ", restarted ? "*" : " ", outcome)
 end
 
-# P/A/R flag columns; A (active-set shake) only exists when fwAsrShakes is on
+# P/A/R flag columns, A (active-set shake) only exists when fwAsrShakes is on
 function flagCols(config, perturbed, shaken, restarted; blank = "")
     p = perturbed ? "*" : blank
     r = restarted ? "*" : blank
@@ -156,7 +171,10 @@ function logIteration(
 end
 
 # Logs a direct-acceptance event (RandFeasCheck / FeasRound / DiveSolve)
-function logDirectAccept(config, pumpDisplay, stats, stage, alpha, origObj, step, heurStartTime, flips, perturbed, restarted, shaken, rowLabel, verboseLabel)
+function logDirectAccept(
+    config, pumpDisplay, stats, stage, alpha, origObj, step, heurStartTime,
+    flips, perturbed, restarted, shaken, rowLabel, verboseLabel
+)
     elapsed = timeElapsed(heurStartTime)
     if config.verbose == 1
         head = config.alpha > 0.0 ? (stats.pumpIterations, stage, alpha) : (stats.pumpIterations, stage)
